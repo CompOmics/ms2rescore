@@ -200,7 +200,12 @@ How it works
 1. **Read PSMs.** Modification labels are mapped to Unimod names.
 2. **Generate candidates.** Mumble writes the original PSM, every explanation at every allowed
    site and, with ``include_mumble_decoys``, the decoy sites. Decoy peptides from the search
-   get candidates as well.
+   get candidates as well. When explanations of different types give the same or nearly the
+   same fragment ions, Mumble keeps one, in the order extension, modification, substitution:
+   for example ``GPEPTIDE`` rather than ``[Carbamidomethyl]-PEPTIDE`` when the protein has Gly
+   before the peptide. A candidate identical to another PSM of the same spectrum is written
+   once. See the
+   `Mumble README <https://github.com/compomics/mumble#candidate-types>`_ for the exact rules.
 3. **Compute features.** All feature generators run on all candidates, decoy sites included.
    DeepLC and IM2Deep are calibrated on original PSMs only.
 4. **Set decoy sites aside.** Decoy sites are not rescored and do not take part in the PSM,
