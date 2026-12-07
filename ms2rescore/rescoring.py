@@ -301,7 +301,10 @@ def _rank_explanations(rows: pd.DataFrame, feature_cols: list[str], n_folds: int
     trainable = rows["is_target"].to_numpy(bool) & (np.bincount(groups)[groups] > 1)
     if not trainable.any():  # one explanation per spectrum: nothing to rank
         return np.zeros(len(rows)), pd.DataFrame({"fold_1": 0.0}, index=feature_cols)
-    top = lambda s: pd.Series(s).groupby(groups).idxmax().to_numpy()  # noqa: E731
+
+    def top(s):
+        return pd.Series(s).groupby(groups).idxmax().to_numpy()
+
     positives = top(np.nan_to_num(rows["score"].to_numpy(dtype=np.float64), nan=-np.inf))
     scores, weights = np.zeros(len(rows)), []
     for _ in range(max_rounds):
@@ -345,7 +348,12 @@ def _prefer_common_isobars(d: pd.DataFrame, rep: pd.DataFrame, tol: float, ppm: 
     confident = mod["is_target"].to_numpy() & (_pep(g_t, g_0, pi0)(mod["gain"]) < 0.05)
     counts = mod.loc[confident, "explanation"].value_counts()
     masses = {}
-    mass = lambda pf: masses.setdefault(pf, _residue_masses(pf))  # noqa: E731
+
+    def mass(pf):
+        if pf not in masses:
+            masses[pf] = _residue_masses(pf)
+        return masses[pf]
+
     real = dict(tuple(d[~d["decoy_site"] & ~d["original"]].groupby("group")))
     for _, top in mod.iterrows():
         cand = real.get(top["group"], d.iloc[:0])
@@ -503,7 +511,7 @@ def rank_sites(
         chosen=[chosen[g] == e for g, e in zip(d["group"], d["explanation"])],
         is_decoy=d["is_decoy"].fillna(False).astype(bool),
         charge=[all_psms[i].peptidoform.precursor_charge or 2 for i in d.index],
-        hyperscore=d["hyperscore"] if "hyperscore" in d else np.nan,
+        hyperscore=d.get("hyperscore", np.nan),
     )
     loc = localise(cand, peaks or {}, tol, ppm)
     called = loc[~loc["is_decoy"]]["status"].value_counts(normalize=True)

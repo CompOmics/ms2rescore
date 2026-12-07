@@ -259,10 +259,11 @@ class MS2FeatureGenerator(FeatureGeneratorBase):
         intensity = np.asarray(spec.intensity, dtype=float)
         total = float(intensity.sum()) or 1.0
         fragment, precursor = _loss_mz(peptidoform, self._mod_losses, spec.precursor.charge)
-        if self.tolerance_mode == "Da":
-            tol = lambda x: self.tolerance_value  # noqa: E731
-        else:
-            tol = lambda x: x * self.tolerance_value * 1e-6  # noqa: E731
+        ppm = self.tolerance_mode != "Da"
+
+        def tol(x):
+            return x * self.tolerance_value * 1e-6 if ppm else self.tolerance_value
+
         for name, theo in (
             ("mod_loss_intensity_ratio", fragment),
             ("precursor_mod_loss_ratio", precursor),
