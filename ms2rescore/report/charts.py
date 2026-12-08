@@ -928,3 +928,313 @@ def identification_overlap(
     fig.update_layout(barmode="relative")
 
     return _style(fig)
+
+
+# Fixed color per mumble candidate type, so a type keeps its color across the mumble charts.
+MUMBLE_TYPE_COLORS = {
+    "original": _COLOR_NEUTRAL,
+    "modification": "#1B9E77",  # Teal
+    "substitution": "#D95F02",  # Orange
+    "extension": "#7570B3",  # Violet
+    "combination": "#E6AB02",  # Gold
+}
+_MUMBLE_TYPE_ORDER = list(MUMBLE_TYPE_COLORS)
+_MUMBLE_EXPLANATION_TYPES = ["modification", "substitution"]
+_MUMBLE_DECOY_RATIO_TYPES = ["original", "modification", "substitution"]
+_LOCALISATION_STATUS_ORDER = [
+    "confident",
+    "ambiguous",
+    "low_confidence",
+    "no_gain",
+    "decoy",
+    "original",
+    "unranked",
+]
+# Drawing order, back to front
+_MASS_SHIFT_COLORS = {
+    "search engine peptide reported": _COLOR_NEUTRAL,
+    "mass shift unexplained": MUMBLE_TYPE_COLORS["substitution"],
+    "mumble candidate reported": MUMBLE_TYPE_COLORS["modification"],
+}
+
+
+def mumble_candidate_types(spectra: pd.DataFrame) -> go.Figure:
+    """
+    Bar chart of the candidate type reported per identified spectrum.
+
+    Parameters
+    ----------
+    spectra
+        One row per identified target spectrum with column ``candidate_type`` (see
+        :py:func:`ms2rescore.report.generate.mumble_spectra`).
+
+    """
+    counts = spectra["candidate_type"].value_counts().reindex(_MUMBLE_TYPE_ORDER).dropna()
+    fig = go.Figure(
+        go.Bar(
+            x=counts.index,
+            y=counts.to_numpy(),
+            marker_color=[MUMBLE_TYPE_COLORS[t] for t in counts.index],
+            text=[f"{100 * n / counts.sum():.1f}%" for n in counts],
+            textposition="outside",
+            hovertemplate="%{x}: %{y} spectra<extra></extra>",
+        )
+    )
+    fig.update_layout(xaxis_title="Reported candidate", yaxis_title="Identified spectra")
+    return _style(fig)
+
+
+def mumble_top_explanations(spectra: pd.DataFrame, n: int = 20) -> go.Figure:
+    """
+    Horizontal bar charts of the most frequent reported explanations (``candidate_name``), one
+    panel per candidate type (modification, substitution) that occurs.
+
+    Parameters
+    ----------
+    spectra
+        As for :py:func:`mumble_candidate_types`, with column ``candidate_name``.
+    n
+        Number of explanations shown per candidate type.
+
+    """
+    counts = (
+        spectra.groupby(["candidate_type", "candidate_name"]).size().rename("count").reset_index()
+    )
+    types = [t for t in _MUMBLE_EXPLANATION_TYPES if t in set(counts["candidate_type"])]
+    if not types:
+        return _style(go.Figure())
+    tops = [counts[counts["candidate_type"] == t].nlargest(n, "count").iloc[::-1] for t in types]
+    heights = [22 * len(top) + 60 for top in tops]
+    fig = plotly.subplots.make_subplots(
+        rows=len(types),
+        cols=1,
+        subplot_titles=types,
+        row_heights=heights,
+        vertical_spacing=min(0.3 / len(types), 70 / sum(heights)),
+    )
+    for row, (candidate_type, top) in enumerate(zip(types, tops), start=1):
+        fig.add_bar(
+            x=top["count"],
+            y=top["candidate_name"],
+            orientation="h",
+            name=candidate_type,
+            marker_color=MUMBLE_TYPE_COLORS[candidate_type],
+            hovertemplate="%{y}: %{x} spectra<extra></extra>",
+            row=row,
+            col=1,
+        )
+    fig.update_xaxes(title_text="Identified spectra", row=len(types), col=1)
+    fig.update_layout(height=max(350, sum(heights) + 70 * len(types)), showlegend=False)
+    return _style(fig)
+
+
+def mumble_mass_shift_histogram(spectra: pd.DataFrame) -> go.Figure:
+    """
+    Histogram (1 Da bins centred on whole Da, log scale) of the precursor mass shift of the search
+    engine PSM, one overlaid series per ``mass_shift_group``.
+
+    Parameters
+    ----------
+    spectra
+        As for :py:func:`mumble_candidate_types`, with columns ``mass_shift`` (Da) and
+        ``mass_shift_group``.
+
+    """
+    fig = go.Figure()
+    start = np.floor(spectra["mass_shift"].min()) - 0.5
+    for group, color in _MASS_SHIFT_COLORS.items():
+        rows = spectra[spectra["mass_shift_group"] == group]
+        if rows.empty:
+            continue
+        fig.add_histogram(
+            x=rows["mass_shift"],
+            xbins={"start": start, "size": 1.0},
+            name=group,
+            marker_color=color,
+            opacity=0.75,
+            hovertemplate="%{x} Da: %{y} spectra<extra></extra>",
+        )
+    fig.update_layout(
+        barmode="overlay",
+        xaxis_title="Precursor mass shift of the search engine PSM (Da)",
+        yaxis={"title": "Identified spectra", "type": "log", "dtick": 1},
+        legend_title_text="Spectrum",
+        legend_traceorder="reversed",
+    )
+    return _style(fig)
+
+
+def mumble_localisation(spectra: pd.DataFrame, max_qvalue: float = 0.1) -> go.Figure:
+    """
+    Localisation outcome of the identified spectra (``rank_sites``).
+
+    Left: number of spectra per ``localisation_status``. Right: number of ``confident`` and
+    ``ambiguous`` spectra at or below each ``localisation_qvalue`` up to ``max_qvalue``.
+
+    Parameters
+    ----------
+    spectra
+        As for :py:func:`mumble_candidate_types`, with columns ``localisation_status`` and
+        ``localisation_qvalue``.
+
+    """
+    fig = plotly.subplots.make_subplots(
+        rows=1, cols=2, subplot_titles=("Status", "Localised spectra"), horizontal_spacing=0.15
+    )
+    counts = spectra["localisation_status"].value_counts().reindex(_LOCALISATION_STATUS_ORDER)
+    counts = counts.dropna()
+    fig.add_bar(
+        x=counts.index,
+        y=counts.to_numpy(),
+        marker_color=_COLOR_TARGET,
+        showlegend=False,
+        hovertemplate="%{x}: %{y} spectra<extra></extra>",
+        row=1,
+        col=1,
+    )
+    for status, color in [("confident", "#1B9E77"), ("ambiguous", "#7570B3")]:
+        q = np.sort(spectra.loc[spectra["localisation_status"] == status, "localisation_qvalue"])
+        q = q[q <= max_qvalue]
+        if not len(q):
+            continue
+        fig.add_scatter(
+            x=np.r_[0, q],
+            y=np.r_[0, np.arange(1, len(q) + 1)],
+            mode="lines",
+            line_shape="hv",
+            line_color=color,
+            name=status,
+            hovertemplate="q ≤ %{x:.3f}: %{y} spectra<extra></extra>",
+            row=1,
+            col=2,
+        )
+    fig.update_xaxes(title_text="Localisation status", row=1, col=1)
+    fig.update_yaxes(title_text="Identified spectra", row=1, col=1)
+    fig.update_xaxes(title_text="localisation_qvalue", range=[0, max_qvalue], row=1, col=2)
+    fig.update_yaxes(title_text="Spectra at or below q", row=1, col=2)
+    return _style(fig)
+
+
+def mumble_decoy_ratio(spectra: pd.DataFrame, fdr_threshold: float) -> go.Figure:
+    """
+    Bar chart of decoy over target spectra per reported candidate type (original, modification,
+    substitution), with the FDR threshold as reference line.
+
+    Parameters
+    ----------
+    spectra
+        Target and decoy spectra accepted at ``fdr_threshold``, with columns ``candidate_type``
+        and ``is_decoy``.
+    fdr_threshold
+        FDR threshold of the accepted spectra.
+
+    """
+    counts = (
+        spectra.groupby(["candidate_type", "is_decoy"])
+        .size()
+        .unstack(fill_value=0)
+        .reindex(columns=[False, True], fill_value=0)
+    )
+    types = [t for t in _MUMBLE_DECOY_RATIO_TYPES if t in counts.index]
+    counts = counts.loc[types]
+    ratio = 100 * counts[True] / counts[False].where(counts[False] > 0)
+    fig = go.Figure(
+        go.Bar(
+            x=types,
+            y=ratio,
+            marker_color=[MUMBLE_TYPE_COLORS[t] for t in types],
+            text=[f"{r:.1f}%" for r in ratio],
+            textposition="outside",
+            customdata=np.stack([counts[True], counts[False]], axis=1),
+            hovertemplate=(
+                "%{x}: %{customdata[0]} decoys / %{customdata[1]} targets<extra></extra>"
+            ),
+        )
+    )
+    fig.add_hline(
+        y=100 * fdr_threshold,
+        line_dash="dash",
+        line_color=_COLOR_REFERENCE,
+        annotation_text="FDR threshold",
+        annotation_position="top left",
+    )
+    fig.update_layout(
+        xaxis_title="Reported candidate type",
+        yaxis_title="Decoy / target spectra (%)",
+        yaxis_rangemode="tozero",
+        height=400,
+    )
+    return _style(fig)
+
+
+def mumble_new_identifications(spectra: pd.DataFrame, fdr_threshold: float) -> go.Figure:
+    """
+    Stacked bar chart per reported candidate type: identified spectra whose search engine PSM
+    was accepted before rescoring, and spectra accepted after rescoring only.
+
+    Parameters
+    ----------
+    spectra
+        Identified target spectra, with columns ``candidate_type`` and ``before_qvalue`` (search
+        engine q-value of the PSM the reported candidate is derived from).
+    fdr_threshold
+        FDR threshold applied to ``before_qvalue``.
+
+    """
+    types = [t for t in _MUMBLE_TYPE_ORDER if t in set(spectra["candidate_type"])]
+    before = spectra["before_qvalue"] <= fdr_threshold
+    counts = (
+        pd.DataFrame({"type": spectra["candidate_type"], "before": before})
+        .groupby("type")["before"]
+        .agg(["sum", "count"])
+        .loc[types]
+    )
+    labels = [f"{t} (n={n})" for t, n in zip(types, counts["count"])]
+    fig = go.Figure()
+    for name, n, color in [
+        ("accepted before rescoring", counts["sum"], _COLOR_NEUTRAL),
+        ("accepted after rescoring only", counts["count"] - counts["sum"], _COLOR_TARGET),
+    ]:
+        fig.add_bar(
+            y=labels,
+            x=100 * n / counts["count"],
+            customdata=n,
+            orientation="h",
+            name=name,
+            marker_color=color,
+            hovertemplate="%{y}: %{customdata} spectra (%{x:.1f}%)<extra></extra>",
+        )
+    fig.update_layout(
+        barmode="stack",
+        xaxis_title="Identified spectra (%)",
+        yaxis={"categoryorder": "array", "categoryarray": labels[::-1]},
+        height=max(300, 45 * len(types) + 150),
+        legend_title_text="",
+        legend_traceorder="normal",
+    )
+    return _style(fig)
+
+
+def mumble_unexplained_mass_shifts(spectra: pd.DataFrame, n: int = 10) -> pd.DataFrame:
+    """
+    Most frequent precursor mass shifts (rounded to 0.01 Da) of spectra whose mass shift no
+    candidate or isotope error explains.
+
+    Parameters
+    ----------
+    spectra
+        Identified target spectra, with columns ``mass_shift`` and ``mass_shift_group``.
+    n
+        Number of mass shifts listed.
+
+    """
+    unexplained = spectra.loc[
+        spectra["mass_shift_group"] == "mass shift unexplained", "mass_shift"
+    ].dropna()
+    table = unexplained.round(2).value_counts().head(n).rename_axis("Mass shift (Da)")
+    return pd.DataFrame(
+        {
+            "Spectra": table,
+            "Unexplained spectra (%)": (100 * table / max(len(unexplained), 1)).round(1),
+        }
+    ).reset_index()

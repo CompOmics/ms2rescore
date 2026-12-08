@@ -14,6 +14,7 @@ from ristretto import RescoreResult
 from ms2rescore import _ristretto_utils
 from ms2rescore.feature_generators import FEATURE_GENERATORS
 from ms2rescore.report.utils import (
+    add_equivalent_counts,
     compute_id_stats,
     create_psm_dataframe,
     read_feature_names,
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 # PSM dataframe columns that are not rescoring features
 _NON_FEATURE_COLUMNS = {
+    "n_equivalent",
     "spectrum_id",
     "run",
     "collection",
@@ -78,7 +80,8 @@ class ReportData:
     ) -> "ReportData":
         """Build report data from an in-memory MS²Rescore run."""
         config = config or {"ms2rescore": {}}
-        psm_df = create_psm_dataframe(psm_list)
+        psm_df = create_psm_dataframe(_ristretto_utils.without_equivalent_rows(psm_list))
+        psm_df = add_equivalent_counts(psm_df, psm_list)
         feature_names = _normalize_feature_names(feature_names) or _infer_feature_names(psm_df)
         return cls(
             psm_df=psm_df,
@@ -98,11 +101,13 @@ class ReportData:
         """
         Build report data by reading the files written by a previous run.
 
-        Only the main PSM list file is read. Before/after ``RescoreResult``s (PSM-level
-        scores plus peptidoform/peptide/protein rollups) are fully reconstructed from it --
+        Before/after ``RescoreResult``s (PSM-level scores plus peptidoform/peptide/protein
+        rollups) are fully reconstructed from the main PSM list file --
         the pre-rescoring score is stashed in each PSM's ``provenance_data``, and the
         post-rescoring score/identity is simply the PSM's current state -- so no separate
-        rescoring-result table needs to be read.
+        rescoring-result table needs to be read. In a mumble run, ``before`` also includes the
+        PSMs of ``<prefix>.alternatives.tsv``, if present; search engine PSMs ranked below
+        ``max_psm_rank_output`` after rescoring are in neither file.
 
         ``fdr_threshold``, if given, overrides the ``report_fdr`` stored in the run's
         ``full-config.json`` -- lets a report be regenerated at a different FDR threshold
@@ -121,9 +126,19 @@ class ReportData:
         logger.info("Reading PSMs from %s...", psm_file.as_posix())
         psm_list = psm_utils.io.read_file(psm_file, filetype="tsv", show_progressbar=True)
 
-        before = _ristretto_utils.evaluate_before_from_provenance(psm_list, ms2rescore_config)
+        before_psms = psm_list
+        alternatives_file = Path(output_path_prefix + ".alternatives.tsv")
+        if _ristretto_utils.is_mumble_run(ms2rescore_config) and alternatives_file.is_file():
+            # Search engine PSMs that are not reported after rescoring
+            logger.info("Reading PSMs from %s...", alternatives_file.as_posix())
+            alternatives = psm_utils.io.read_file(
+                alternatives_file, filetype="tsv", show_progressbar=True
+            )
+            before_psms = psm_utils.PSMList(psm_list=list(psm_list) + list(alternatives))
+        before = _ristretto_utils.evaluate_before_from_provenance(before_psms, ms2rescore_config)
         after = _ristretto_utils.evaluate_after_from_psm_list(psm_list, ms2rescore_config)
-        psm_df = create_psm_dataframe(psm_list)
+        psm_df = create_psm_dataframe(_ristretto_utils.without_equivalent_rows(psm_list))
+        psm_df = add_equivalent_counts(psm_df, psm_list)
 
         feature_names = _read_feature_names_or_infer(
             Path(output_path_prefix + ".feature_names.tsv"), psm_df

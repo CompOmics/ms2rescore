@@ -113,3 +113,63 @@ description = """
 IM2Deep model performance can be visualized by plotting the predicted CCS against the observed CCS.
 """
 
+
+[mumble]
+description = """
+Spectra identified at {fdr_threshold:.2%} FDR (target, rank 1), with the candidate that is
+reported for each: the search engine peptide (original) or a Mumble candidate (modification,
+substitution, extension, or a combination of types).
+"""
+
+[charts.mumble_candidate_types]
+title = "Reported candidate type"
+description = """
+Number of identified spectra per type of the reported candidate. "original" is the peptide of the
+search engine without a Mumble explanation.
+"""
+
+[charts.mumble_decoy_ratio]
+title = "Decoy to target ratio per candidate type"
+description = """
+Accepted decoy spectra per accepted target spectrum, by type of the reported candidate. The FDR
+threshold applies to all spectra together; a ratio above the dashed line means that more than
+that fraction of the accepted spectra of a type are expected to be false.
+"""
+
+[charts.mumble_new_identifications]
+title = "Identifications gained by rescoring"
+description = """
+Identified spectra per type of the reported candidate: spectra whose search engine PSM (the PSM
+the candidate is derived from) was already accepted at {fdr_threshold:.2%} FDR before rescoring,
+and spectra that are accepted after rescoring only.
+"""
+
+[charts.mumble_top_explanations]
+title = "Most frequent explanations per candidate type"
+description = """
+The {n} explanations that are reported most often for Unimod modifications and for amino acid
+substitutions. Extensions and candidates that combine several types are not shown.
+"""
+
+[charts.mumble_mass_shift]
+title = "Precursor mass shift"
+description = """
+Precursor mass shift of the search engine PSM of each identified spectrum (1 Da bins, log scale):
+spectra reported with a Mumble candidate, spectra reported with the search engine peptide, and
+spectra whose mass shift no candidate or isotope error explains.
+"""
+
+[charts.mumble_unexplained_mass_shifts]
+title = "Most frequent unexplained mass shifts"
+description = """
+The {n_unexplained} most frequent precursor mass shifts (rounded to 0.01 Da) of identified
+spectra whose mass shift no candidate or isotope error explains.
+"""
+
+[charts.mumble_localisation]
+title = "Site localisation"
+description = """
+Localisation outcome of the identified spectra (rank_sites). Left: number of spectra per
+localisation_status. Right: number of confident and ambiguous spectra at or below each
+localisation_qvalue.
+"""

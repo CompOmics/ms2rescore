@@ -142,6 +142,12 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
         if overlap:
             feature_names["psm_file"] = feature_names["psm_file"] - overlap
 
+    # Peaks per spectrum for the site sets of `rank_sites`
+    peaks = {
+        (psm.run, psm.spectrum_id): (psm.spectrum.mz, psm.spectrum.intensity)
+        for psm in psm_list
+        if config.get("rank_sites") and psm.spectrum is not None
+    }
     # Release the annotated MS2 spectra now that all feature generators have consumed them.
     psm_list["spectrum"] = [None] * len(psm_list)
 
@@ -164,17 +170,15 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
         )
     psm_list = psm_list[psms_with_features]
 
-    if "mumble" in config["psm_generator"]:
-        # Remove PSMs where matched_ions_pct drops 25% below the original hit
-        psm_list = _utils.filter_mumble_psms(psm_list, threshold=0.50)
+    decoy_site_mask = _utils.get_decoy_site_mask(psm_list)
+    decoy_sites = psm_list[decoy_site_mask]
+    psm_list = psm_list[~decoy_site_mask]
 
-        if config["max_psm_rank_output"] == 1:
-            logger.warning(
-                "Mumble adds multiple candidate PSMs per spectrum, some of which can end up "
-                "with an identical rescoring score. With `max_psm_rank_output` set to 1, only "
-                "one PSM per spectrum is kept, and which candidate 'wins' a tie is not "
-                "deterministic. See the Mumble user guide for details."
-            )
+    if _ristretto_utils.is_mumble_run(config):
+        # Remove candidates whose matched_ions_pct drops below a fraction of the original hit's
+        psm_list = _utils.filter_mumble_psms(
+            psm_list, threshold=config.get("mumble_matched_ions_threshold", 0.50)
+        )
 
     # Evaluate PSMs' pre-rescoring score with ristretto for the report baseline, after all
     # feature-availability and mumble filtering so before/after statistics compare the same
@@ -194,13 +198,14 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
         }
         before_result.psms["spectrum_id"] = [
             usi_by_native_id[(run, spectrum_id)]
-            for run, spectrum_id in zip(before_result.psms["run"], before_result.psms["spectrum_id"])
+            for run, spectrum_id in zip(
+                before_result.psms["run"], before_result.psms["spectrum_id"]
+            )
         ]
-    n_id_before = (
-        (before_result.psms["qvalue"] <= config["report_fdr"]) & ~before_result.psms["is_decoy"]
-    ).sum()
+    n_id_before = _ristretto_utils.count_identified_spectra(before_result, config["report_fdr"])
     logger.info(
-        f"Found {n_id_before} identified PSMs at {config['report_fdr']:.2%} FDR before rescoring."
+        f"Found {n_id_before} identified spectra at {config['report_fdr']:.2%} FDR "
+        "before rescoring."
     )
 
     # Write feature names to file
@@ -209,12 +214,21 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
     # Rename PSMs to USIs if requested, reusing the lookup built above
     if config["rename_to_usi"]:
         logger.debug(f"Creating USIs for {len(psm_list)} PSMs")
-        psm_list["spectrum_id"] = [usi_by_native_id[(psm.run, psm.spectrum_id)] for psm in psm_list]
+        psm_list["spectrum_id"] = [
+            usi_by_native_id[(psm.run, psm.spectrum_id)] for psm in psm_list
+        ]
+        peaks = {(k[0], usi_by_native_id[k]): v for k, v in peaks.items() if k in usi_by_native_id}
 
     # Rescore PSMs
     logger.info(f"Rescoring {len(psm_list)} PSMs with ristretto...")
     try:
-        psm_list, after_result = rescoring.rescore(psm_list, config, output_file_root)
+        psm_list, after_result = rescoring.rescore(
+            psm_list,
+            config,
+            output_file_root,
+            decoy_sites=decoy_sites if config.get("rank_sites") else None,
+            peaks=peaks,
+        )
     except (
         Exception,
         KeyboardInterrupt,
@@ -226,17 +240,12 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
         # Reraise exception
         raise
 
-    # Post-rescoring processing. before_result and after_result were both evaluated on the same
-    # surviving PSM population and trimmed to max_psm_rank_output the same way, so this
-    # comparison stays fair regardless of its value.
-    n_after = (
-        (after_result.psms["qvalue"] <= config["report_fdr"]) & ~after_result.psms["is_decoy"]
-    ).sum()
+    n_after = _ristretto_utils.count_identified_spectra(after_result, config["report_fdr"])
     n_before = n_id_before
     diff = n_after - n_before
     diff_perc = f" ({diff / n_before:.2%})" if n_before > 0 else ""
     logger.info(
-        f"Identified {diff:+d}{diff_perc} PSMs at {config['report_fdr']:.2%} FDR after "
+        f"Identified {diff:+d}{diff_perc} spectra at {config['report_fdr']:.2%} FDR after "
         "rescoring, compared to before."
     )
 
@@ -249,7 +258,7 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
     if config["write_flashlfq"]:
         logger.info(f"Writing output to {output_file_root}.flashlfq.tsv...")
         psm_utils.io.write_file(
-            psm_list,
+            _ristretto_utils.without_equivalent_rows(psm_list),
             output_file_root + ".flashlfq.tsv",
             filetype="flashlfq",
             fdr_threshold=config["report_fdr"],

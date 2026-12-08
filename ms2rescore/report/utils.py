@@ -1,7 +1,7 @@
 """Utility functions for MS²Rescore report generation."""
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from csv import DictReader
 from pathlib import Path
 
@@ -128,4 +128,22 @@ def create_psm_dataframe(psm_list: psm_utils.PSMList) -> pd.DataFrame:
         # Remove duplicate columns (keep last, i.e., from features_df)
         psm_df = psm_df.loc[:, ~psm_df.columns.duplicated(keep="last")]
 
+    return psm_df
+
+
+def add_equivalent_counts(psm_df: pd.DataFrame, psm_list: psm_utils.PSMList) -> pd.DataFrame:
+    """
+    Add column ``n_equivalent``: the number of ambiguity-set rows of each spectrum.
+
+    Ambiguity-set rows (``metadata["equivalent_to_rank1"]`` ``True``, mumble runs only) are
+    counted in ``psm_list`` per ``run`` and ``spectrum_id``; ``psm_df`` holds the rows without
+    them.
+
+    """
+    counts = Counter(
+        (psm.run, psm.spectrum_id)
+        for psm in psm_list
+        if str(psm.metadata.get("equivalent_to_rank1", "")) == "True"
+    )
+    psm_df["n_equivalent"] = [counts[k] for k in zip(psm_df["run"], psm_df["spectrum_id"])]
     return psm_df
