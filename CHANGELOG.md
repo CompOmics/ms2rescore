@@ -19,9 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same target/decoy status as rank 1 and a score at most this margin below it are written after
   rank 1 in the main output, with their own score and rank, the q-value and PEP of rank 1, and
   `metadata["equivalent_to_rank1"]` `True`. `0` adds exact ties only.
+- Report: a Mumble tab in mumble runs, for the spectra identified at `report_fdr` (rank 1): the
+  share reported with a Mumble candidate, with an ambiguity set of more than one, and with an
+  unexplained mass shift; the reported candidate types; the decoy to target ratio per candidate
+  type; the spectra accepted before rescoring and after rescoring only; the most frequent
+  modifications and substitutions; the precursor mass shift of the search engine PSM; the most
+  frequent unexplained mass shifts; and, with `rank_sites`, the localisation outcome.
 - Mumble runs: `metadata["score_difference_to_rank1"]` on every written candidate, and
   `<output>.alternatives.tsv` with the other candidates up to `max_psm_rank_output`, without
-  q-value or PEP.
+  q-value or PEP. `ms2rescore-report` includes its PSMs in the counts before rescoring.
 
 ### Changed
 

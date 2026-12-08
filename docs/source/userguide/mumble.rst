@@ -268,10 +268,21 @@ reported candidate or one of its ambiguity set is the peptidoform; it is not a q
 candidate of the set separately. Count identifications on ``rank`` 1 only. The report, the log
 and the FlashLFQ output count spectra in this way.
 
+The report has a *Mumble* tab for the spectra identified at ``report_fdr``: how many are
+reported with a Mumble candidate, have an ambiguity set of more than one, or have a mass shift
+that no candidate explains; the reported candidate types; the decoy to target ratio per
+candidate type (original, modification and substitution; decoy PSMs get no extension
+candidates); the spectra accepted before rescoring and after rescoring only; the most frequent
+modifications and substitutions; the precursor mass shift of the search engine PSM; the most
+frequent unexplained mass shifts; and, with ``rank_sites``, the localisation outcome.
+
 With ``max_psm_rank_output`` above 1, the other candidates up to that rank are written to
 ``<output>.alternatives.tsv``, with ``rank``, ``score`` and ``meta:score_difference_to_rank1``
 and without q-value or PEP. Candidates of the other target/decoy status than rank 1 are never
-in the ambiguity set. The q-values do not depend on ``max_psm_rank_output``.
+in the ambiguity set. The q-values do not depend on ``max_psm_rank_output``. A report
+regenerated with ``ms2rescore-report`` includes the PSMs of the alternatives file in the counts
+before rescoring; search engine PSMs ranked below ``max_psm_rank_output`` after rescoring are in
+neither file and are not counted.
 
 With ``rank_sites``, the ranker's order takes precedence over the rescoring score. The
 ``score`` of a candidate is then the score of its position, not its own: the best rescoring

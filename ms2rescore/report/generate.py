@@ -7,12 +7,14 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from jinja2 import Environment, FileSystemLoader
 from plotly.offline import get_plotlyjs_version
 from ristretto import RescoreResult
 
 import ms2rescore
+from ms2rescore._ristretto_utils import is_mumble_run
 from ms2rescore.report import charts, templates
 from ms2rescore.report.data import ReportData
 
@@ -105,6 +107,17 @@ def generate_report(
         ],
     }
 
+    if is_mumble_run(data.config.get("ms2rescore", {})):
+        context["main_tabs"].insert(
+            1,
+            {
+                "id": "main_tab_mumble",
+                "title": "Mumble",
+                "template": "mumble.html",
+                "context": _get_mumble_context(psm_df, data.fdr_threshold),
+            },
+        )
+
     _render_and_write(output_path_prefix, output_file=output_file, **context)
 
 
@@ -172,6 +185,137 @@ def _get_target_decoy_context(psm_df: pd.DataFrame, fdr_threshold: float) -> dic
             },
         ]
     }
+
+
+def mumble_spectra(psm_df: pd.DataFrame, fdr_threshold: float) -> pd.DataFrame:
+    """
+    One row per accepted spectrum (target or decoy, rank 1, q-value at most ``fdr_threshold``).
+
+    Columns: ``is_decoy``, ``candidate_type`` (combinations of types as ``combination``), ``candidate_name``,
+    ``mass_shift`` of the search engine PSM in Da, ``mass_shift_group`` (Mumble candidate
+    reported, search engine peptide reported, or mass shift unexplained),
+    ``localisation_status``, ``localisation_qvalue``, ``n_equivalent`` (ambiguity-set rows) and
+    ``before_qvalue`` (search engine q-value of the PSM the reported candidate is derived from).
+    """
+    top = psm_df[(psm_df["rank"] == 1) & (psm_df["qvalue"] <= fdr_threshold)]
+    meta = pd.DataFrame(list(top["metadata"]), index=top.index)
+
+    def column(key, default=""):
+        return meta[key] if key in meta else pd.Series(default, index=top.index)
+
+    candidate_type = column("candidate_type").fillna("").astype(str).replace("", "original")
+    candidate_type = candidate_type.where(
+        ~candidate_type.str.contains("+", regex=False), "combination"
+    )
+    unexplained = column("unexplained_mass_shift").astype(str) == "True"
+    mumble = (candidate_type != "original").to_numpy()
+    before_qvalue = [
+        (provenance or {}).get("before_rescoring_qvalue")
+        for provenance in top.get("provenance_data", pd.Series(None, index=top.index))
+    ]
+    return pd.DataFrame(
+        {
+            "is_decoy": top["is_decoy"].astype(bool),
+            "candidate_type": candidate_type,
+            "candidate_name": column("candidate_name").fillna("").astype(str),
+            "mass_shift": pd.to_numeric(column("mass_shift", np.nan), errors="coerce"),
+            "mass_shift_group": np.select(
+                [mumble, unexplained.to_numpy()],
+                ["mumble candidate reported", "mass shift unexplained"],
+                "search engine peptide reported",
+            ),
+            "localisation_status": column("localisation_status").fillna("").astype(str),
+            "localisation_qvalue": pd.to_numeric(
+                column("localisation_qvalue", np.nan), errors="coerce"
+            ),
+            "n_equivalent": top.get("n_equivalent", 0),
+            "before_qvalue": pd.to_numeric(
+                pd.Series(before_qvalue, index=top.index), errors="coerce"
+            ),
+        },
+        index=top.index,
+    )
+
+
+def _get_mumble_context(psm_df: pd.DataFrame, fdr_threshold: float) -> dict:
+    """Return context for the Mumble tab."""
+    logger.debug("Generating Mumble charts...")
+    accepted = mumble_spectra(psm_df, fdr_threshold)
+    spectra = accepted[~accepted["is_decoy"]]
+    n = len(spectra)
+
+    def card(item, count, card_color):
+        detail = f"({100 * count / n:.1f}%)" if n else ""
+        return {"item": item, "number": count, "detail": detail, "card_color": card_color}
+
+    context = {
+        "description": TEXTS["mumble"]["description"].format(fdr_threshold=fdr_threshold),
+        "cards": [
+            {
+                "item": "Identified spectra",
+                "number": n,
+                "detail": "",
+                "card_color": "card-bg-blue",
+            },
+            card(
+                "Mumble candidate reported",
+                int((spectra["candidate_type"] != "original").sum()),
+                "card-bg-green",
+            ),
+            card(
+                "Ambiguity set of more than one",
+                int((spectra["n_equivalent"] > 0).sum()),
+                "card-bg-blue",
+            ),
+            card(
+                "Mass shift unexplained",
+                int((spectra["mass_shift_group"] == "mass shift unexplained").sum()),
+                "card-bg-red",
+            ),
+        ],
+        "charts": [],
+    }
+    if not n:
+        return context
+
+    n_top = 20
+    n_unexplained = 10
+    items = [
+        ("mumble_candidate_types", charts.mumble_candidate_types(spectra)),
+        ("mumble_decoy_ratio", charts.mumble_decoy_ratio(accepted, fdr_threshold)),
+    ]
+    if spectra["before_qvalue"].notna().any():
+        items.append(
+            (
+                "mumble_new_identifications",
+                charts.mumble_new_identifications(spectra, fdr_threshold),
+            )
+        )
+    items += [
+        ("mumble_top_explanations", charts.mumble_top_explanations(spectra, n=n_top)),
+        ("mumble_mass_shift", charts.mumble_mass_shift_histogram(spectra)),
+    ]
+    unexplained = charts.mumble_unexplained_mass_shifts(spectra, n=n_unexplained)
+    if not unexplained.empty:
+        items.append(("mumble_unexplained_mass_shifts", unexplained))
+    if spectra["localisation_status"].isin(["confident", "ambiguous"]).any():
+        items.append(("mumble_localisation", charts.mumble_localisation(spectra)))
+
+    for key, item in items:
+        if isinstance(item, pd.DataFrame):
+            html = item.to_html(index=False, classes="table table-sm w-auto", border=0)
+        else:
+            html = item.to_html(**PLOTLY_HTML_KWARGS)
+        context["charts"].append(
+            {
+                "title": TEXTS["charts"][key]["title"],
+                "description": TEXTS["charts"][key]["description"].format(
+                    n=n_top, n_unexplained=n_unexplained, fdr_threshold=fdr_threshold
+                ),
+                "chart": html,
+            }
+        )
+    return context
 
 
 def _get_features_context(
