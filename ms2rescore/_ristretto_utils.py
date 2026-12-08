@@ -109,6 +109,33 @@ def _trim_and_evaluate(
     )
 
 
+def is_mumble_run(config: dict) -> bool:
+    """Whether the run generates candidate PSMs with mumble."""
+    return "mumble" in (config.get("psm_generator") or {})
+
+
+def output_max_rank(config: dict) -> int:
+    """
+    Ranks per spectrum that take part in the FDR calculation.
+
+    1 for mumble runs (spectrum-level q-values; lower ranks go to the alternatives file),
+    otherwise ``max_psm_rank_output``.
+
+    """
+    return 1 if is_mumble_run(config) else config.get("max_psm_rank_output", 1)
+
+
+def without_equivalent_rows(psm_list: PSMList) -> PSMList:
+    """
+    Drop the ambiguity-set rows (``metadata["equivalent_to_rank1"]``) of a mumble run.
+
+    The remaining rows are one per spectrum, with the spectrum-level q-value.
+
+    """
+    keep = [str(psm.metadata.get("equivalent_to_rank1", "")) != "True" for psm in psm_list]
+    return psm_list if all(keep) else psm_list[keep]
+
+
 def count_identified_spectra(result: RescoreResult, fdr_threshold: float) -> int:
     """
     Number of distinct spectra with at least one target PSM at or below ``fdr_threshold``.
@@ -148,7 +175,7 @@ def evaluate_before(psm_list: PSMList, config: dict) -> RescoreResult:
     generator runs. Excludes mumble-generated alternate candidates (``metadata
     ["original_psm"] is False``) entirely -- they're ms2rescore's own addition, not
     something the original search engine reported, so they shouldn't inflate the "before"
-    baseline. Trimmed to ``max_psm_rank_output`` the same way :py:func:`~ms2rescore.rescoring.
+    baseline. Trimmed to :py:func:`output_max_rank` the same way :py:func:`~ms2rescore.rescoring.
     rescore` trims ``after``, so before/after counts stay comparable at the same rank depth.
 
     """
@@ -156,7 +183,7 @@ def evaluate_before(psm_list: PSMList, config: dict) -> RescoreResult:
     psm_list = psm_list[original_mask]
 
     train_fdr = config.get("rescoring", {}).get("train_fdr", 0.01)
-    max_psm_rank_output = config.get("max_psm_rank_output", 1)
+    max_psm_rank_output = output_max_rank(config)
     decoy_pattern = config.get("id_decoy_pattern")
     features_df = _build_features_dataframe(
         psm_list, set(), infer_score_direction(psm_list, train_fdr)
@@ -202,12 +229,13 @@ def evaluate_after_from_psm_list(psm_list: PSMList, config: dict) -> RescoreResu
     rescore` computed during the live run, without needing a separately persisted rollup
     table. ``psm_list``'s score is already in ristretto's "higher is better" convention
     (written back by ``rescore``), and its rows are already trimmed to
-    ``max_psm_rank_output``, so :py:func:`_trim_and_evaluate` applies that trim again as a
-    no-op.
+    :py:func:`output_max_rank`, so :py:func:`_trim_and_evaluate` applies that trim again as a
+    no-op. The ambiguity-set rows of a mumble run are dropped first.
 
     """
+    psm_list = without_equivalent_rows(psm_list)
     features_df = _build_features_dataframe(psm_list, set(), lower_score_is_better=False)
-    max_psm_rank_output = config.get("max_psm_rank_output", 1)
+    max_psm_rank_output = output_max_rank(config)
     decoy_pattern = config.get("id_decoy_pattern")
     return _trim_and_evaluate(
         features_df,

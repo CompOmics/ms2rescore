@@ -15,9 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   site set comes from the observed site-determining fragments; the PEPs from target-decoy
   competition with decoy sites (site) and decoy-peptide spectra (gain over the original hit).
   Fragments are matched within `tolerance_value` in `tolerance_mode` (Da or ppm).
+- `equivalent_score_margin` (default `1`): in mumble runs, the candidates of a spectrum with the
+  same target/decoy status as rank 1 and a score at most this margin below it are written after
+  rank 1 in the main output, with their own score and rank, the q-value and PEP of rank 1, and
+  `metadata["equivalent_to_rank1"]` `True`. `0` adds exact ties only.
+- Mumble runs: `metadata["score_difference_to_rank1"]` on every written candidate, and
+  `<output>.alternatives.tsv` with the other candidates up to `max_psm_rank_output`, without
+  q-value or PEP.
 
 ### Changed
 
+- Mumble runs: q-values and PEPs are computed on the rank-1 candidate of each spectrum, whatever
+  `max_psm_rank_output` is (was all candidates up to that rank as independent PSMs). The main
+  output holds rank 1 and its ambiguity set (`equivalent_score_margin`); the report, the log
+  and the FlashLFQ output use rank 1 only. A score tie within a spectrum goes to the better
+  `site_rank`, then to the candidate that comes first in the input.
 - `rank_sites`: `site_probability` and `mod_probability` are no longer written; the
   localisation fields replace them.
 - `rank_sites` ranks in two steps: first the explanation of each spectrum (original hit or

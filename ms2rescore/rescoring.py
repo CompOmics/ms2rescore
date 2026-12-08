@@ -10,11 +10,13 @@ to serve MS²Rescore. It takes a plain :py:class:`pandas.DataFrame` in and retur
 
 import logging
 import re
+from collections import defaultdict
 from concurrent.futures import BrokenExecutor
 from dataclasses import replace
 
 import numpy as np
 import pandas as pd
+import psm_utils.io
 import ristretto
 from psm_utils import PSMList
 from ristretto import RescoreResult
@@ -26,6 +28,8 @@ from ms2rescore._ristretto_utils import (
     _build_features_dataframe,
     _is_original_psm,
     _trim_and_evaluate,
+    is_mumble_run,
+    output_max_rank,
 )
 from ms2rescore.exceptions import RescoringError
 from ms2rescore.localisation import _pep, _residue_masses, _same_fragments, localise
@@ -51,6 +55,12 @@ def rescore(
 
     If ``decoy_sites`` is given, :py:func:`rank_sites` runs on every candidate of each spectrum
     before that trim, so the rank cut keeps the candidates the site ranker prefers.
+
+    In a mumble run, q-values are computed per spectrum on the rank-1 PSMs (see
+    :py:func:`_rank_in_spectrum`), whatever ``max_psm_rank_output`` is. The returned PSMList
+    holds the rank-1 PSMs and their ambiguity sets (:py:func:`_split_lower_ranks`); the other
+    candidates up to ``max_psm_rank_output`` are written to
+    ``<output_file_root>.alternatives.tsv``.
 
     Returns
     -------
@@ -90,9 +100,14 @@ def rescore(
             scored = scored.assign(
                 score=pd.Series(np.asarray(psm_list["score"], dtype=float), index=features_df.index)
             )
+        mumble_run = is_mumble_run(config)
+        if mumble_run:
+            all_psms, rank = psm_list, _rank_in_spectrum(scored, psm_list)
+            all_scores = scored["score"].to_numpy(dtype=float)
+            scored = scored[rank == 1]
         final_result = _trim_and_evaluate(
             scored,
-            config["max_psm_rank_output"],
+            output_max_rank(config),
             run_col="run",
             peptide_col=peptide_col,
             protein_col=protein_col,
@@ -138,7 +153,117 @@ def rescore(
             psm_list, final_result.psms, final_result.proteins, "protein", decoy_pattern
         )
 
+    if mumble_run:
+        psm_list, alternatives = _split_lower_ranks(
+            psm_list,
+            all_psms,
+            all_scores,
+            rank,
+            float(config.get("equivalent_score_margin", 1.0)),
+            int(config["max_psm_rank_output"]),
+        )
+        if output_file_root and len(alternatives):
+            logger.info(
+                f"Writing lower-ranked candidates to {output_file_root}.alternatives.tsv..."
+            )
+            psm_utils.io.write_file(
+                alternatives, output_file_root + ".alternatives.tsv", filetype="tsv"
+            )
+
     return psm_list, final_result
+
+
+def _rank_in_spectrum(scored: pd.DataFrame, psm_list: PSMList) -> np.ndarray:
+    """
+    Rank of each PSM within its spectrum (``run``, ``spectrum_id``), targets and decoys together.
+
+    Ordered by score; ties go to the better ``site_rank`` (when :py:func:`rank_sites` ran), then
+    to the earlier PSM in the input.
+    """
+    n = len(scored)
+    spectrum = pd.factorize(scored["run"].astype(str) + "|" + scored["spectrum_id"].astype(str))[0]
+    site_rank = np.array([int(psm.metadata.get("site_rank") or 1) for psm in psm_list])
+    order = np.lexsort((np.arange(n), site_rank, -scored["score"].to_numpy(dtype=float), spectrum))
+    return _rank_within_groups(spectrum, order)
+
+
+def _rank_within_groups(groups: np.ndarray, order: np.ndarray) -> np.ndarray:
+    """Rank of each row within its group (1 = first), given a row order sorted by group first."""
+    rank = np.empty(len(order), dtype=int)
+    rank[order] = np.arange(len(order)) - np.searchsorted(groups[order], groups[order]) + 1
+    return rank
+
+
+def _split_lower_ranks(
+    top: PSMList,
+    all_psms: PSMList,
+    scores: np.ndarray,
+    rank: np.ndarray,
+    margin: float,
+    max_rank: int,
+) -> tuple[PSMList, PSMList]:
+    """
+    Add the ambiguity set of each spectrum to its rank-1 PSM; collect the other candidates.
+
+    A candidate with the same target/decoy status as rank 1 and a score at most ``margin``
+    below it is in the ambiguity set: it is returned after its rank-1 PSM, with its own score
+    and rank, the q-value and PEP of rank 1, and ``metadata["equivalent_to_rank1"] = "True"``.
+    Other candidates ranked at most ``max_rank`` are returned as alternatives, without q-value
+    or PEP. Every returned PSM gets ``metadata["score_difference_to_rank1"]``.
+
+    Parameters
+    ----------
+    top
+        Rank-1 PSMs with q-values and PEPs, one per spectrum.
+    all_psms
+        All candidates, rank 1 included.
+    scores, rank
+        Score and rank in spectrum of each PSM in ``all_psms``.
+    margin
+        ``equivalent_score_margin``.
+    max_rank
+        ``max_psm_rank_output``.
+
+    Returns
+    -------
+    tuple[PSMList, PSMList]
+        Rank-1 PSMs, each followed by its ambiguity set, and the alternatives.
+
+    """
+    by_spectrum = {(psm.run, psm.spectrum_id): psm for psm in top}
+    for psm in top:
+        psm.metadata.update(
+            {"equivalent_to_rank1": "False", "score_difference_to_rank1": "0.0000"}
+        )
+    top_score = {key: float(psm.score) for key, psm in by_spectrum.items()}
+    equivalent, alternatives = defaultdict(list), []
+    for psm, score, r in zip(all_psms, scores, rank):
+        key = (psm.run, psm.spectrum_id)
+        if r == 1 or key not in by_spectrum:
+            continue
+        first = by_spectrum[key]
+        difference = top_score[key] - score
+        in_set = bool(psm.is_decoy) == bool(first.is_decoy) and difference <= margin
+        if not in_set and r > max_rank:
+            continue
+        for k in first.metadata:  # same metadata keys (TSV columns) as the rank-1 PSMs
+            psm.metadata.setdefault(k, "")
+        psm.score, psm.rank = float(score), int(r)
+        psm.metadata["score_difference_to_rank1"] = f"{difference:.4f}"
+        if in_set:
+            psm.qvalue, psm.pep = first.qvalue, first.pep
+            psm.metadata["equivalent_to_rank1"] = "True"
+            equivalent[key].append(psm)
+        else:
+            psm.qvalue, psm.pep = None, None
+            psm.metadata["equivalent_to_rank1"] = "False"
+            alternatives.append(psm)
+    rows = []
+    for psm in top:
+        rows.append(psm)
+        rows.extend(sorted(equivalent[(psm.run, psm.spectrum_id)], key=lambda p: p.rank))
+    alternatives.sort(key=lambda p: (str(p.run), str(p.spectrum_id), p.rank))
+    return PSMList(psm_list=rows), PSMList(psm_list=alternatives)
 
 
 def _write_group_metadata(
@@ -481,10 +606,7 @@ def rank_sites(
     )
     d["site_score"] = result.scores["score"].reindex(d.index).fillna(0.0)
     order = np.lexsort((-d["site_score"], -d["explanation_score"], d["group"]))
-    d["rank"] = 0
-    d.iloc[order, d.columns.get_loc("rank")] = (
-        np.arange(len(d)) - np.searchsorted(d["group"].to_numpy()[order], d["group"].to_numpy()[order])
-    ) + 1
+    d["rank"] = _rank_within_groups(d["group"].to_numpy(), order)
     logger.info(
         f"Site ranking: {len(d)} candidates in {d['group'].nunique()} groups; "
         f"top candidate is a decoy site in {result.negative_top_rate:.1%} of modification sets."

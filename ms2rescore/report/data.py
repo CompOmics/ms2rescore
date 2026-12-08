@@ -78,7 +78,7 @@ class ReportData:
     ) -> "ReportData":
         """Build report data from an in-memory MS²Rescore run."""
         config = config or {"ms2rescore": {}}
-        psm_df = create_psm_dataframe(psm_list)
+        psm_df = create_psm_dataframe(_ristretto_utils.without_equivalent_rows(psm_list))
         feature_names = _normalize_feature_names(feature_names) or _infer_feature_names(psm_df)
         return cls(
             psm_df=psm_df,
@@ -123,7 +123,7 @@ class ReportData:
 
         before = _ristretto_utils.evaluate_before_from_provenance(psm_list, ms2rescore_config)
         after = _ristretto_utils.evaluate_after_from_psm_list(psm_list, ms2rescore_config)
-        psm_df = create_psm_dataframe(psm_list)
+        psm_df = create_psm_dataframe(_ristretto_utils.without_equivalent_rows(psm_list))
 
         feature_names = _read_feature_names_or_infer(
             Path(output_path_prefix + ".feature_names.tsv"), psm_df

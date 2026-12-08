@@ -56,7 +56,7 @@
       - *string*
       - *null*
   - **`max_psm_rank_input`** *(number)*: Maximum rank of PSMs to use as input for rescoring. Minimum: `1`. Default: `10`.
-  - **`max_psm_rank_output`** *(number)*: Maximum rank of PSMs to return after rescoring, before final FDR calculation. Minimum: `1`. Default: `1`.
+  - **`max_psm_rank_output`** *(number)*: Maximum rank of PSMs to return after rescoring, before final FDR calculation. In mumble runs, q-values are computed on rank 1 only, and the candidates ranked 2 to this value (outside the ambiguity set, see `equivalent_score_margin`) are written to `<output>.alternatives.tsv` without q-value. Minimum: `1`. Default: `1`.
   - **`modification_mapping`** *(object)*: Mapping of modification labels to each replacement label. Default: `{}`.
   - **`fixed_modifications`** *(object)*: Mapping of amino acids with fixed modifications to the modification name. Can contain additional properties. Default: `{}`.
   - **`processes`** *(number)*: Number of parallel processes to use; -1 for all available. Minimum: `-1`. Default: `-1`.
@@ -66,6 +66,7 @@
       - *boolean*
       - *null*
   - **`mumble_matched_ions_threshold`** *(number)*: Mumble candidates whose fraction of matched fragment ions is below this fraction of the original hit's are removed before rescoring. 0 keeps every candidate. Minimum: `0`. Maximum: `1`. Default: `0.5`.
+  - **`equivalent_score_margin`** *(number)*: Mumble runs: candidates of a spectrum with the same target/decoy status as rank 1 and a score at most this much below it are written to the main output after rank 1, with the q-value and PEP of rank 1 and `equivalent_to_rank1` set to True. 0 adds exact ties only. Minimum: `0`. Default: `1`.
   - **`rank_sites`** *(boolean)*: After rescoring, rerank the candidate explanations of each spectrum (original hit, mumble candidates at every site) with a model learned from mumble decoy sites as known negatives (requires the mumble PSM generator with `include_mumble_decoys`). The spectrum keeps its FDR status but reports the best-supported candidate; `site_rank`, `site_score` and the localisation outcome of the spectrum (`localisation_status`, `localisation_set`, `localisation_pep`, `modification_pep`, `localisation_confidence`, `localisation_qvalue`) are written to the PSM metadata. Default: `false`.
   - **`write_report`**: Write an HTML report with various QC metrics and charts. Default: `true`.
     - **One of**

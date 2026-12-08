@@ -174,19 +174,11 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
     decoy_sites = psm_list[decoy_site_mask]
     psm_list = psm_list[~decoy_site_mask]
 
-    if "mumble" in config["psm_generator"]:
+    if _ristretto_utils.is_mumble_run(config):
         # Remove candidates whose matched_ions_pct drops below a fraction of the original hit's
         psm_list = _utils.filter_mumble_psms(
             psm_list, threshold=config.get("mumble_matched_ions_threshold", 0.50)
         )
-
-        if config["max_psm_rank_output"] == 1:
-            logger.warning(
-                "Mumble adds multiple candidate PSMs per spectrum, some of which can end up "
-                "with an identical rescoring score. With `max_psm_rank_output` set to 1, only "
-                "one PSM per spectrum is kept, and which candidate 'wins' a tie is not "
-                "deterministic. See the Mumble user guide for details."
-            )
 
     # Evaluate PSMs' pre-rescoring score with ristretto for the report baseline, after all
     # feature-availability and mumble filtering so before/after statistics compare the same
@@ -266,7 +258,7 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
     if config["write_flashlfq"]:
         logger.info(f"Writing output to {output_file_root}.flashlfq.tsv...")
         psm_utils.io.write_file(
-            psm_list,
+            _ristretto_utils.without_equivalent_rows(psm_list),
             output_file_root + ".flashlfq.tsv",
             filetype="flashlfq",
             fdr_threshold=config["report_fdr"],

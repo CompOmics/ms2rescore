@@ -544,6 +544,84 @@ def test_rescore_ranks_sites_on_all_candidates_before_rank_cut():
     assert pd.Series(new_psm_list["spectrum_id"]).value_counts().max() <= 2
 
 
+MUMBLE_CONFIG = {**BASE_CONFIG, "psm_generator": {"mumble": {}}}
+
+
+def _make_mumble_psm_list(seed):
+    """Spectra with an original PSM and three mumble candidates of the same target/decoy status."""
+    psm_list = _make_psm_list(n_spectra=60, ranks_per_spectrum=1, mumble_ranks=3, seed=seed)
+    rng = np.random.default_rng(seed)
+    original = {}
+    for psm in psm_list:
+        if psm.metadata.get("original_psm") is False:
+            first = original[psm.spectrum_id]
+            psm.is_decoy = first.is_decoy
+            psm.rescoring_features = {
+                k: v + rng.normal(0, 2) for k, v in first.rescoring_features.items()
+            }
+        else:
+            original[psm.spectrum_id] = psm
+    return psm_list
+
+
+def test_mumble_run_reports_rank1_with_ambiguity_set_and_alternatives(tmp_path):
+    qvalues = {}
+    for max_rank in (1, 4):
+        root = str(tmp_path / f"max_rank_{max_rank}")
+        config = {**MUMBLE_CONFIG, "max_psm_rank_output": max_rank}
+        out, result = rescoring.rescore(_make_mumble_psm_list(seed=3), config, root)
+
+        first = {p.spectrum_id: p for p in out if p.metadata["equivalent_to_rank1"] == "False"}
+        assert len(first) == 60 == len(result.psms)
+        assert all(p.rank == 1 for p in first.values())
+        qvalues[max_rank] = {s: p.qvalue for s, p in first.items()}
+
+        equivalent = [p for p in out if p.metadata["equivalent_to_rank1"] == "True"]
+        assert equivalent
+        for p in equivalent:
+            top = first[p.spectrum_id]
+            assert p.rank > 1 and p.is_decoy == top.is_decoy
+            assert top.score - 1 <= p.score <= top.score
+            assert (p.qvalue, p.pep) == (top.qvalue, top.pep)
+
+        reconstructed = _ristretto_utils.evaluate_after_from_psm_list(out, config)
+        assert np.allclose(
+            reconstructed.psms.sort_values("spectrum_id")["qvalue"],
+            result.psms.sort_values("spectrum_id")["qvalue"],
+        )
+
+        alternatives_file = tmp_path / f"max_rank_{max_rank}.alternatives.tsv"
+        if max_rank == 1:
+            assert not alternatives_file.exists()
+        else:
+            alternatives = pd.read_csv(alternatives_file, sep="\t", dtype={"spectrum_id": str})
+            assert len(alternatives) and alternatives["qvalue"].isna().all()
+            assert alternatives["rank"].between(2, max_rank).all()
+            in_main = {(p.spectrum_id, str(p.peptidoform)) for p in out}
+            assert not in_main & set(zip(alternatives["spectrum_id"], alternatives["peptidoform"]))
+
+    assert qvalues[1] == qvalues[4]
+
+
+def test_rank_in_spectrum_breaks_ties_by_site_rank_then_input_order():
+    scored = pd.DataFrame(
+        {"run": "r", "spectrum_id": ["1", "1", "1", "2"], "score": [2.0, 2.0, 2.0, 1.0]}
+    )
+
+    def psms(site_ranks):
+        return PSMList(
+            psm_list=[
+                PSM(peptidoform="PEPTIDEK/2", spectrum_id=s, metadata=m)
+                for s, m in zip(scored["spectrum_id"], site_ranks)
+            ]
+        )
+
+    no_site_rank = psms([{}] * 4)
+    assert list(rescoring._rank_in_spectrum(scored, no_site_rank)) == [1, 2, 3, 1]
+    with_site_rank = psms([{"site_rank": "2"}, {"site_rank": "1"}, {"site_rank": "3"}, {}])
+    assert list(rescoring._rank_in_spectrum(scored, with_site_rank)) == [2, 1, 3, 1]
+
+
 def test_rank_explanations_follows_evidence_over_initial_score():
     """Step 1 promotes the explanation with evidence, also where the start score prefers another."""
     rng = np.random.default_rng(1)
