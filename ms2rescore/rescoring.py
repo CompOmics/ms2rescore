@@ -20,9 +20,6 @@ import psm_utils.io
 import ristretto
 from psm_utils import PSMList
 from ristretto import RescoreResult
-from ristretto._cv import spectrum_grouped_kfold
-from sklearn.linear_model import LogisticRegression
-from sklearn.preprocessing import StandardScaler
 
 from ms2rescore._ristretto_utils import (
     _build_features_dataframe,
@@ -32,7 +29,7 @@ from ms2rescore._ristretto_utils import (
     output_max_rank,
 )
 from ms2rescore.exceptions import RescoringError
-from ms2rescore.localisation import _pep, _residue_masses, _same_fragments, localise
+from ms2rescore.localisation import localise
 from ms2rescore.parse_psms import infer_score_direction
 
 logger = logging.getLogger(__name__)
@@ -54,7 +51,7 @@ def rescore(
     ``max_psm_rank_output`` PSMs per spectrum.
 
     If ``decoy_sites`` is given, :py:func:`rank_sites` runs on every candidate of each spectrum
-    before that trim, so the rank cut keeps the candidates the site ranker prefers.
+    before that trim, so the rank cut follows its order.
 
     In a mumble run, q-values are computed per spectrum on the rank-1 PSMs (see
     :py:func:`_rank_in_spectrum`), whatever ``max_psm_rank_output`` is. The returned PSMList
@@ -97,9 +94,6 @@ def rescore(
             psm_list["score"] = scored["score"].reindex(features_df.index).to_numpy()
             logger.info("Ranking modification-site candidates within spectra...")
             psm_list = rank_sites(psm_list, decoy_sites, config, output_file_root, peaks)
-            scored = scored.assign(
-                score=pd.Series(np.asarray(psm_list["score"], dtype=float), index=features_df.index)
-            )
         mumble_run = is_mumble_run(config)
         if mumble_run:
             all_psms, rank = psm_list, _rank_in_spectrum(scored, psm_list)
@@ -177,13 +171,18 @@ def _rank_in_spectrum(scored: pd.DataFrame, psm_list: PSMList) -> np.ndarray:
     """
     Rank of each PSM within its spectrum (``run``, ``spectrum_id``), targets and decoys together.
 
-    Ordered by score; ties go to the better ``site_rank`` (when :py:func:`rank_sites` ran), then
-    to the earlier PSM in the input.
+    :py:func:`rank_sites` orders the target and the decoy candidates of a spectrum separately
+    (``site_rank``). Each PSM's position in that order among the given PSMs decides first, so
+    the best target and the best decoy candidate compete on score; then score, then input order.
     """
     n = len(scored)
-    spectrum = pd.factorize(scored["run"].astype(str) + "|" + scored["spectrum_id"].astype(str))[0]
+    key = scored["run"].astype(str) + "|" + scored["spectrum_id"].astype(str)
+    spectrum = pd.factorize(key)[0]
+    status = pd.factorize(key + "|" + pd.Series(psm_list["is_decoy"], index=scored.index).astype(str))[0]
     site_rank = np.array([int(psm.metadata.get("site_rank") or 1) for psm in psm_list])
-    order = np.lexsort((np.arange(n), site_rank, -scored["score"].to_numpy(dtype=float), spectrum))
+    score = -scored["score"].to_numpy(dtype=float)
+    position = _rank_within_groups(status, np.lexsort((np.arange(n), score, site_rank, status)))
+    order = np.lexsort((np.arange(n), score, position, spectrum))
     return _rank_within_groups(spectrum, order)
 
 
@@ -410,88 +409,6 @@ LOCALISATION_KEYS = [
 ]
 
 
-def _rank_explanations(rows: pd.DataFrame, feature_cols: list[str], n_folds: int = 3,
-                       max_rounds: int = 5, tol: float = 0.01, C: float = 0.1, seed: int = 42):
-    """
-    Rank the explanations of each spectrum (semi-supervised, group-wise cross-validation).
-
-    The top row per group is the positive and every other row of the group a negative; the start
-    is the rescoring score ``score``. Features are centred within group. Only target groups with
-    more than one explanation are used for training. Returns the scores and the feature weights
-    per fold.
-    """
-    groups = pd.factorize(rows["group"])[0]
-    X = np.nan_to_num(rows[feature_cols].to_numpy(dtype=np.float64))
-    X -= pd.DataFrame(X).groupby(groups).transform("mean").to_numpy()
-    trainable = rows["is_target"].to_numpy(bool) & (np.bincount(groups)[groups] > 1)
-    if not trainable.any():  # one explanation per spectrum: nothing to rank
-        return np.zeros(len(rows)), pd.DataFrame({"fold_1": 0.0}, index=feature_cols)
-
-    def top(s):
-        return pd.Series(s).groupby(groups).idxmax().to_numpy()
-
-    positives = top(np.nan_to_num(rows["score"].to_numpy(dtype=np.float64), nan=-np.inf))
-    scores, weights = np.zeros(len(rows)), []
-    for _ in range(max_rounds):
-        y = np.zeros(len(rows), int)
-        y[positives] = 1
-        weights = []
-        for train_idx, test_idx in spectrum_grouped_kfold(groups, n_folds, seed):
-            train_idx = train_idx[trainable[train_idx]]
-            scaler = StandardScaler().fit(X[train_idx])
-            est = LogisticRegression(C=C, max_iter=2000).fit(scaler.transform(X[train_idx]), y[train_idx])
-            scores[test_idx] = est.decision_function(scaler.transform(X[test_idx]))
-            weights.append(est.coef_.ravel())
-        new = top(scores)
-        changed, positives = np.mean(new != positives), new
-        if changed < tol:
-            break
-    w = pd.DataFrame({f"fold_{i}": v for i, v in enumerate(weights, start=1)}, index=feature_cols)
-    return scores, w
-
-
-def _prefer_common_isobars(d: pd.DataFrame, rep: pd.DataFrame, tol: float, ppm: bool = False) -> None:
-    """
-    Among explanations with the same fragment masses as the step-1 winner, move the most frequent
-    one to the top (in place, ``explanation_score``).
-
-    Frequency = number of target spectra where the explanation wins step 1 with a hyperscore gain
-    over the original hit that is unlikely under the decoy-peptide null (PEP < 0.05). Explanations
-    whose fragments differ from the winner's are not affected.
-    """
-    if "hyperscore" not in d:
-        return
-    win = rep.assign(s=[d.loc[i, "explanation_score"] for i in rep.index])
-    win = win.sort_values("s", ascending=False).drop_duplicates("group")
-    original_hs = d[d["original"]].groupby("group")["hyperscore"].first()
-    win = win.assign(gain=win["hyperscore"] - original_hs.reindex(win["group"]).to_numpy())
-    mod = win[~win["original"]].dropna(subset=["gain"])
-    g_t, g_0 = mod.loc[mod["is_target"], "gain"], mod.loc[~mod["is_target"], "gain"]
-    if not len(g_t) or not len(g_0):
-        return
-    pi0 = min(1.0, (g_t <= 0).mean() / max((g_0 <= 0).mean(), 1e-9))
-    confident = mod["is_target"].to_numpy() & (_pep(g_t, g_0, pi0)(mod["gain"]) < 0.05)
-    counts = mod.loc[confident, "explanation"].value_counts()
-    masses = {}
-
-    def mass(pf):
-        if pf not in masses:
-            masses[pf] = _residue_masses(pf)
-        return masses[pf]
-
-    real = dict(tuple(d[~d["decoy_site"] & ~d["original"]].groupby("group")))
-    for _, top in mod.iterrows():
-        cand = real.get(top["group"], d.iloc[:0])
-        alts = {
-            e for e, pf in zip(cand["explanation"], cand["peptidoform"])
-            if e != top["explanation"]
-            and _same_fragments(mass(pf), mass(top["peptidoform"]), tol, ppm)
-        }
-        best = max([top["explanation"]] + sorted(alts), key=lambda e: counts.get(e, 0))
-        if best != top["explanation"]:
-            d.loc[cand.index[cand["explanation"] == best], "explanation_score"] = top["s"] + 1e-6
-
-
 def rank_sites(
     psm_list: PSMList,
     decoy_sites: PSMList,
@@ -500,23 +417,19 @@ def rank_sites(
     peaks: dict | None = None,
 ) -> PSMList:
     """
-    Rerank the candidate explanations of each spectrum after rescoring.
+    Rank the candidates of each spectrum after rescoring.
 
-    Two steps, both learning from within-group feature differences (group-level features cancel;
-    precursor-mass features and the search engine score are excluded, see
-    ``RANKER_EXCLUDED_FEATURES``):
-
-    1. explanation: the original search engine hit and each modification set of the spectrum,
-       each represented by its best candidate by rescoring score, are ranked against each other
-       (:py:func:`_rank_explanations`; the top explanation is the positive, the others negatives);
+    1. explanation: the original search engine hit and each modification set of the spectrum are
+       ordered by the rescoring score of their best candidate;
     2. site: within each modification set, the candidates are ranked with the mumble decoy sites
        (the same modification on a residue it cannot occupy) as known negatives
-       (:py:func:`ristretto.rank_within_groups`).
+       (:py:func:`ristretto.rank_within_groups`). The model learns from within-set feature
+       differences; precursor-mass features and the search engine score are excluded (see
+       ``RANKER_EXCLUDED_FEATURES``).
 
-    Candidates are ordered by explanation score, then site score. The group's rescoring scores,
-    q-values and PEPs are reassigned in that order, so the spectrum keeps its FDR status but
-    reports the best-supported explanation. Decoy sites are not returned. Target and decoy
-    peptides never share a group; only target groups are used for training.
+    Candidates are ordered by explanation, then site score, then rescoring score. Every candidate
+    keeps its own rescoring score. Decoy sites are not returned. Target and decoy peptides never share a group;
+    only target groups are used for training.
 
     Every returned PSM gets ``metadata["site_rank"]`` (1 = best in its group), ``"site_score"``
     (step-2 log-odds, 0 for the original hit) and the localisation outcome of its spectrum
@@ -535,7 +448,7 @@ def rank_sites(
         MS²Rescore configuration.
     output_file_root
         If given, the learned feature weights are written to
-        ``<output_file_root>.explanation_weights.tsv`` and ``<output_file_root>.site_weights.tsv``.
+        ``<output_file_root>.site_weights.tsv``.
     peaks
         ``(run, spectrum_id) -> (mz, intensity)`` of the spectra, for the site sets.
 
@@ -579,17 +492,14 @@ def rank_sites(
     d["original"] = [_is_original_psm(all_psms[i]) for i in d.index]
     d["explanation"] = np.where(d["original"], "original", d["modset"])
 
-    # Step 1: which explanation (original hit or modification set) fits the spectrum best,
-    # judged on the best real candidate of each explanation (by rescoring score); no decoy sites.
-    rep = d[~d["decoy_site"]].sort_values("score", ascending=False)
-    rep = rep.drop_duplicates(["group", "explanation"])
-    s1, w1 = _rank_explanations(rep, feature_cols)
-    s1 = dict(zip(zip(rep["group"], rep["explanation"]), s1))
-    # an explanation with only decoy sites left (no real candidate) is never chosen
-    d["explanation_score"] = [s1.get(k, -1e9) for k in zip(d["group"], d["explanation"])]
+    # Step 1: explanations (original hit or modification set) by the rescoring score of their best
+    # real candidate; an explanation with only decoy sites left is never chosen.
+    best = d[~d["decoy_site"]].groupby(["group", "explanation"])["score"].max()
+    d["explanation_score"] = (
+        best.reindex(pd.MultiIndex.from_arrays([d["group"], d["explanation"]])).fillna(-np.inf).to_numpy()
+    )
     tol = float(config.get("tolerance_value", 0.02))
     ppm = config.get("tolerance_mode", "Da") == "ppm"
-    _prefer_common_isobars(d, rep, tol, ppm)
 
     # Step 2: which site within each modification set, with the decoy sites as negatives
     mod = d[~d["original"]].assign(site_group=lambda x: x["group"].astype(str) + "|" + x["explanation"])
@@ -605,28 +515,32 @@ def rank_sites(
         train_col="is_target",
     )
     d["site_score"] = result.scores["score"].reindex(d.index).fillna(0.0)
-    order = np.lexsort((-d["site_score"], -d["explanation_score"], d["group"]))
+    # explanations with the same score stay apart (first seen first); within an explanation,
+    # candidates without a site score (the original hits) follow the rescoring score
+    explanation_order = pd.factorize(d["explanation"])[0]
+    order = np.lexsort(
+        (-d["score"], -d["site_score"], explanation_order, -d["explanation_score"], d["group"])
+    )
     d["rank"] = _rank_within_groups(d["group"].to_numpy(), order)
     logger.info(
         f"Site ranking: {len(d)} candidates in {d['group'].nunique()} groups; "
         f"top candidate is a decoy site in {result.negative_top_rate:.1%} of modification sets."
     )
-    for name, weights in [("explanation", w1), ("site", result.feature_weights)]:
-        weights = weights.assign(mean=lambda w: w.mean(axis=1))
-        top = weights["mean"].reindex(weights["mean"].abs().sort_values(ascending=False).index)
-        logger.info(
-            f"{name.capitalize()} model feature weights (mean over folds, centred within group): "
-            + ", ".join(f"{f} {v:+.2f}" for f, v in top.head(8).items())
+    weights = result.feature_weights.assign(mean=lambda w: w.mean(axis=1))
+    top = weights["mean"].reindex(weights["mean"].abs().sort_values(ascending=False).index)
+    logger.info(
+        "Site model feature weights (mean over folds, centred within group): "
+        + ", ".join(f"{f} {v:+.2f}" for f, v in top.head(8).items())
+    )
+    if output_file_root:
+        weights.sort_values("mean", key=abs, ascending=False).to_csv(
+            f"{output_file_root}.site_weights.tsv", sep="\t"
         )
-        if output_file_root:
-            weights.sort_values("mean", key=abs, ascending=False).to_csv(
-                f"{output_file_root}.{name}_weights.tsv", sep="\t"
-            )
 
-    chosen = d.loc[d.groupby("group")["explanation_score"].idxmax(), ["group", "explanation"]]
+    # the localisation describes the explanation of rank 1
+    chosen = d.loc[d["rank"] == 1, ["group", "explanation"]]
     chosen = dict(zip(chosen["group"], chosen["explanation"]))
     grp = d[["group", "decoy_site", "rank", "site_score"]]
-    real = grp[~grp["decoy_site"]]
     cand = d[["group", "run", "spectrum_id", "peptidoform", "modset", "decoy_site", "original"]]
     cand = cand.assign(
         score=d["site_score"],
@@ -651,14 +565,4 @@ def rank_sites(
         for key, col in [("localisation_pep", "localisation_pep"), ("modification_pep", "modification_pep"),
                          ("localisation_confidence", "confidence"), ("localisation_qvalue", "qvalue")]:
             psm.metadata[key] = "" if pd.isna(out[col]) else f"{out[col]:.4f}"
-
-    # Reassign the rescoring outcome within each group in ranker order (scored PSMs only)
-    score, qvalue, pep = (np.asarray(psm_list[c], dtype=float) for c in ("score", "qvalue", "pep"))
-    for _, members in real.groupby("group"):
-        idx = members.index.to_numpy()
-        by_rank = idx[np.argsort(members["rank"].to_numpy())]
-        by_svm = idx[np.argsort(-score[idx])]
-        score[by_rank], qvalue[by_rank], pep[by_rank] = score[by_svm], qvalue[by_svm], pep[by_svm]
-    psm_list["score"], psm_list["qvalue"], psm_list["pep"] = score, qvalue, pep
-    psm_list.set_ranks(lower_score_better=False)
     return psm_list

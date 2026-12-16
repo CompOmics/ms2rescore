@@ -218,21 +218,19 @@ How it works
 6. **Rescore.** The rescoring model scores every candidate.
 7. **Rank** (``rank_sites``). Per spectrum, in two steps, on all candidates:
 
-   a. *Explanation.* The original PSM and each modification set, each represented by its
-      best-scoring candidate, are ranked against each other. When explanations give the same
-      fragment masses (for example Phospho and Sulfo on the same residue), the explanation that
-      most often wins with a clear gain over the original PSM in the same run is put first.
+   a. *Explanation.* The original PSM and each modification set are ordered by the rescoring
+      score of their best candidate.
    b. *Site.* Within each modification set, the candidates are ranked with the decoy sites as
-      known negatives.
+      known negatives. The site ranker learns from the differences between candidates of the
+      same set, so spectrum-level features (retention time of the spectrum, charge) do not
+      count. Precursor mass features and the search engine score are not used.
 
-   Both rankers learn from the differences between candidates of the same spectrum, so
-   spectrum-level features (retention time of the spectrum, charge) do not count. Precursor
-   mass features and the search engine score are not used.
+   Every candidate keeps its own rescoring score.
 8. **Localisation statistics.** See below.
 9. **Rank 1.** Within each spectrum, the candidates are ordered by rescoring score or, with
-   ``rank_sites``, in ranker order: the rescoring scores of the spectrum are sorted and
-   reassigned in that order. Ties go to the better ``site_rank``, then to the candidate that
-   comes first in the Mumble output.
+   ``rank_sites``, in ranker order; the best target and the best decoy candidate of a spectrum
+   compete on their rescoring score. Ties go to the candidate that comes first in the Mumble
+   output.
 10. **FDR.** q-values and PEPs are computed on the rank-1 candidates only, one per spectrum,
     with target-decoy competition.
 11. **Output.** See :ref:`mumble-output`.
@@ -355,14 +353,12 @@ Filtering:
 - Report an ambiguous spectrum as one identification with several possible sites, not as
   several identifications.
 - ``localisation_alternatives`` lists modifications that the fragments cannot separate from the
-  reported one. The reported modification is the one that wins most often in the run;
-  retention time and precursor mass can still separate such pairs.
+  reported one. The reported modification is the one with the best rescoring score.
 - In a spectrum where a decoy site wins, the best returned candidate has ``site_rank`` 2 or
   higher, because decoy sites are not written.
 
-The log reports the share of target spectra per status and the largest feature weights of both
-rankers. The weights are written to ``<output>.explanation_weights.tsv`` and
-``<output>.site_weights.tsv``: one row per feature, one column per cross-validation fold and
+The log reports the share of target spectra per status and the largest feature weights of the
+site ranker. The weights are written to ``<output>.site_weights.tsv``: one row per feature, one column per cross-validation fold and
 their mean, in the within-spectrum centred and standardised feature space.
 
 

@@ -503,11 +503,15 @@ def test_rank_sites_prefers_evidence_and_drops_decoy_sites():
 
     assert psm_list[0].metadata["localisation_status"] == "unranked"
     assert len(psm_list) == 81 and not any("P[Phospho]" in str(p.peptidoform) for p in psm_list)
-    best = {p.spectrum_id: p for p in psm_list if p.rank == 1 and p.spectrum_id != "lone"}
+    best = {
+        p.spectrum_id: p
+        for p in psm_list
+        if p.metadata["site_rank"] == "1" and p.spectrum_id != "lone"
+    }
     assert sum("PEPS[Phospho]T" in str(p.peptidoform) for p in best.values()) >= 36
-    # the family keeps its best rescoring outcome, now attached to the best-supported site
-    assert all(p.score == 3.0 and p.qvalue == 0.001 for p in best.values())
-    assert all(p.metadata["site_rank"] == "1" for p in best.values())
+    # every candidate keeps its own rescoring score
+    assert all(p.score == (2.0 if "PEPS[Phospho]T" in str(p.peptidoform) else 3.0)
+               for p in psm_list if p.spectrum_id != "lone")
     keys = {"site_rank", "site_score", "localisation_status", "localisation_set", "localisation_pep",
             "modification_pep", "localisation_confidence", "localisation_qvalue"}
     assert all(keys <= set(p.metadata) for p in psm_list)  # also the unranked PSM
@@ -515,33 +519,43 @@ def test_rank_sites_prefers_evidence_and_drops_decoy_sites():
     assert len({p.metadata["localisation_status"] for p in psm_list if p.spectrum_id == "s0"}) == 1
 
 
-def test_rescore_ranks_sites_on_all_candidates_before_rank_cut():
-    """The site ranker sees every candidate; the max_psm_rank_output cut follows its order."""
-    psm_list = _make_psm_list(n_spectra=30, ranks_per_spectrum=1, mumble_ranks=3, seed=21)
-    config = {**BASE_CONFIG, "max_psm_rank_output": 2}
-    seen = {}
 
-    def promote_lowest(psm_list, decoy_sites, config, output_file_root, peaks=None):
-        # stand-in ranker: the lowest-scoring candidate of each spectrum becomes the best
-        seen["n"] = len(psm_list)
-        score = np.asarray(psm_list["score"], dtype=float)
-        for spec in set(psm_list["spectrum_id"]):
-            idx = np.flatnonzero(psm_list["spectrum_id"] == spec)
-            lowest = idx[np.argmin(score[idx])]
-            seen[spec] = str(psm_list[lowest].peptidoform)
-            score[lowest] = score[idx].max() + 1
-        psm_list["score"] = score
-        return psm_list
+def test_rank_sites_reports_localisation_of_rank1_when_explanations_tie():
+    """Two modification sets with the same best rescoring score: the localisation describes rank 1."""
+    rng = np.random.default_rng(1)
+    scored, decoys = [], []
+    for i in range(40):
+        first, second = ("Phospho", "Sulfo") if i % 2 else ("Sulfo", "Phospho")
+        for mod in (first, second):
+            for pf, svm, evidence in [
+                (f"PEPS[{mod}]TIDEK/2", 2.0, rng.normal(1.0, 0.5)),
+                (f"PEPST[{mod}]IDEK/2", 1.0, rng.normal(0.0, 0.5)),
+                (f"P[{mod}]EPSTIDEK/2", None, rng.normal(0.0, 0.5)),
+                (f"PE[{mod}]PSTIDEK/2", None, rng.normal(0.0, 0.5)),
+            ]:
+                psm = PSM(
+                    peptidoform=pf,
+                    spectrum_id=f"s{i}",
+                    run="r",
+                    score=svm,
+                    qvalue=0.001 if svm else None,
+                    pep=0.01 if svm else None,
+                    metadata={"mumble_decoy_site": str(svm is None), "original_psm": "False"},
+                )
+                psm.rescoring_features = {"evidence": evidence, "noise": rng.normal()}
+                (scored if svm else decoys).append(psm)
+    psm_list = rescoring.rank_sites(PSMList(psm_list=scored), PSMList(psm_list=decoys), config={})
 
-    with patch.object(rescoring, "rank_sites", side_effect=promote_lowest):
-        new_psm_list, _ = rescoring.rescore(
-            psm_list, config, "unused-output-root", decoy_sites=PSMList(psm_list=[])
+    for i in range(40):
+        spectrum = sorted(
+            (p for p in psm_list if p.spectrum_id == f"s{i}"), key=lambda p: int(p.metadata["site_rank"])
         )
-
-    assert seen["n"] == 120
-    kept = {(p.spectrum_id, str(p.peptidoform)) for p in new_psm_list}
-    assert all((spec, pf) in kept for spec, pf in seen.items() if spec != "n")
-    assert pd.Series(new_psm_list["spectrum_id"]).value_counts().max() <= 2
+        rank1, outcome = spectrum[0], spectrum[0].metadata
+        if outcome["localisation_set"]:
+            assert str(rank1.peptidoform).split("/")[0] in outcome["localisation_set"].split(";")
+        # the candidates of one modification set are ranked together
+        mods = [str(p.peptidoform).split("[")[1].split("]")[0] for p in spectrum]
+        assert mods == sorted(mods, key=mods.index)
 
 
 MUMBLE_CONFIG = {**BASE_CONFIG, "psm_generator": {"mumble": {}}}
@@ -562,6 +576,34 @@ def _make_mumble_psm_list(seed):
         else:
             original[psm.spectrum_id] = psm
     return psm_list
+
+
+def test_rescore_ranks_sites_on_all_candidates_before_rank_cut(tmp_path):
+    """The site ranker sees every candidate; rank 1 of each spectrum follows its order."""
+    psm_list = _make_mumble_psm_list(seed=21)
+    config = {**MUMBLE_CONFIG, "max_psm_rank_output": 2}
+    seen = {}
+
+    def promote_lowest(psm_list, decoy_sites, config, output_file_root, peaks=None):
+        # stand-in ranker: the lowest-scoring candidate of each spectrum gets site_rank 1
+        seen["n"] = len(psm_list)
+        score = np.asarray(psm_list["score"], dtype=float)
+        for spec in set(psm_list["spectrum_id"]):
+            idx = np.flatnonzero(psm_list["spectrum_id"] == spec)
+            lowest = idx[np.argmin(score[idx])]
+            seen[spec] = str(psm_list[lowest].peptidoform)
+            for i in idx:
+                psm_list[i].metadata["site_rank"] = "1" if i == lowest else "2"
+        return psm_list
+
+    with patch.object(rescoring, "rank_sites", side_effect=promote_lowest):
+        new_psm_list, _ = rescoring.rescore(
+            psm_list, config, str(tmp_path / "out"), decoy_sites=PSMList(psm_list=[])
+        )
+
+    assert seen["n"] == 240
+    first = {p.spectrum_id: str(p.peptidoform) for p in new_psm_list if p.rank == 1}
+    assert first == {spec: pf for spec, pf in seen.items() if spec != "n"}
 
 
 def test_mumble_run_reports_rank1_with_ambiguity_set_and_alternatives(tmp_path):
@@ -603,67 +645,27 @@ def test_mumble_run_reports_rank1_with_ambiguity_set_and_alternatives(tmp_path):
     assert qvalues[1] == qvalues[4]
 
 
-def test_rank_in_spectrum_breaks_ties_by_site_rank_then_input_order():
+def test_rank_in_spectrum_follows_site_rank_then_score_then_input_order():
     scored = pd.DataFrame(
-        {"run": "r", "spectrum_id": ["1", "1", "1", "2"], "score": [2.0, 2.0, 2.0, 1.0]}
+        {"run": "r", "spectrum_id": ["1", "1", "1", "2", "2", "3", "3"],
+         "score": [2.0, 2.0, 2.0, 1.0, 3.0, 2.0, 1.0]}
     )
 
-    def psms(site_ranks):
+    def psms(site_ranks, decoys=(False,) * 7):
         return PSMList(
             psm_list=[
-                PSM(peptidoform="PEPTIDEK/2", spectrum_id=s, metadata=m)
-                for s, m in zip(scored["spectrum_id"], site_ranks)
+                PSM(peptidoform="PEPTIDEK/2", spectrum_id=s, metadata=m, is_decoy=d)
+                for s, m, d in zip(scored["spectrum_id"], site_ranks, decoys)
             ]
         )
 
-    no_site_rank = psms([{}] * 4)
-    assert list(rescoring._rank_in_spectrum(scored, no_site_rank)) == [1, 2, 3, 1]
-    with_site_rank = psms([{"site_rank": "2"}, {"site_rank": "1"}, {"site_rank": "3"}, {}])
-    assert list(rescoring._rank_in_spectrum(scored, with_site_rank)) == [2, 1, 3, 1]
-
-
-def test_rank_explanations_follows_evidence_over_initial_score():
-    """Step 1 promotes the explanation with evidence, also where the start score prefers another."""
-    rng = np.random.default_rng(1)
-    rows = []
-    for g in range(60):
-        for e, evidence in enumerate([1.0, 0.0, 0.0]):  # explanation 0 is right
-            start = (1.0 if e == 0 else 0.0) if g >= 15 else (1.0 if e == 1 else 0.0)
-            rows.append(dict(group=g, score=start, is_target=True,
-                             evidence=evidence + rng.normal(0, 0.2), noise=rng.normal()))
-    rows = pd.DataFrame(rows)
-
-    scores, _ = rescoring._rank_explanations(rows, ["evidence", "noise"])
-
-    top = rows.assign(s=scores).sort_values("s", ascending=False).drop_duplicates("group")
-    assert (top.evidence > 0.5).mean() >= 0.95
-
-
-def test_prefer_common_isobars_only_switches_fragment_identical_explanations():
-    """Sulfo and Phospho on the same residue share fragments: the frequent Phospho wins that tie;
-    Methyl on another peptide has its own fragments and keeps the top position."""
-    rows = []
-
-    def add(group, pf, explanation, score, hs, target=True, original=False):
-        rows.append(dict(group=group, peptidoform=pf, explanation=explanation, explanation_score=score,
-                         hyperscore=hs, is_target=target, original=original, decoy_site=False))
-
-    for g in range(30):  # confident Phospho spectra and decoy-peptide spectra without gain
-        add(g, "PEPTIDE", "original", 0.0, 10.0, original=True)
-        add(g, "PEPT[Phospho]IDE", "Phospho", 1.0, 20.0)
-        add(100 + g, "EDITPEP", "original", 0.0, 10.0, target=False, original=True)
-        add(100 + g, "EDIT[Phospho]PEP", "Phospho", 1.0, 9.0, target=False)
-    add(50, "PEPTIDE", "original", 0.0, 10.0, original=True)
-    add(50, "PEPT[Sulfo]IDE", "Sulfo", 2.0, 20.0)
-    add(50, "PEPT[Phospho]IDE", "Phospho", 1.5, 20.0)
-    add(51, "PEPTIDEK", "original", 0.0, 10.0, original=True)
-    add(51, "PEPTIDEK[Methyl]", "Methyl", 2.0, 20.0)
-    add(51, "PEPT[Phospho]IDEK", "Phospho", 1.5, 20.0)
-    d = pd.DataFrame(rows)
-    rep = d[~d["decoy_site"]].copy()
-
-    rescoring._prefer_common_isobars(d, rep, 0.02)
-
-    top = d.sort_values("explanation_score", ascending=False).drop_duplicates("group").set_index("group")
-    assert top.loc[50, "explanation"] == "Phospho"
-    assert top.loc[51, "explanation"] == "Methyl"
+    no_site_rank = psms([{}] * 7)
+    assert list(rescoring._rank_in_spectrum(scored, no_site_rank)) == [1, 2, 3, 2, 1, 1, 2]
+    # spectrum 3: the best target has site_rank 2 (a decoy site ranked first and is not written);
+    # it still beats the lower-scoring decoy peptide with site_rank 1
+    with_site_rank = psms(
+        [{"site_rank": "2"}, {"site_rank": "1"}, {"site_rank": "3"}, {"site_rank": "1"},
+         {"site_rank": "2"}, {"site_rank": "2"}, {"site_rank": "1"}],
+        decoys=(False,) * 6 + (True,),
+    )
+    assert list(rescoring._rank_in_spectrum(scored, with_site_rank)) == [2, 1, 3, 1, 2, 1, 2]

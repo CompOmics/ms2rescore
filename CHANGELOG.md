@@ -34,18 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mumble runs: q-values and PEPs are computed on the rank-1 candidate of each spectrum, whatever
   `max_psm_rank_output` is (was all candidates up to that rank as independent PSMs). The main
   output holds rank 1 and its ambiguity set (`equivalent_score_margin`); the report, the log
-  and the FlashLFQ output use rank 1 only. A score tie within a spectrum goes to the better
-  `site_rank`, then to the candidate that comes first in the input.
+  and the FlashLFQ output use rank 1 only. With `rank_sites`, rank 1 is the best target or decoy
+  candidate in ranker order, whichever scores higher; otherwise the best score, with ties going
+  to the candidate that comes first in the input.
 - `rank_sites`: `site_probability` and `mod_probability` are no longer written; the
   localisation fields replace them.
-- `rank_sites` ranks in two steps: first the explanation of each spectrum (original hit or
-  modification set, without decoy sites), then the site within each modification set (decoy
-  sites as negatives); candidates are ordered by explanation, then site (was one ranking over
-  all candidates). Feature weights are written to `<output>.explanation_weights.tsv` and
-  `<output>.site_weights.tsv`.
-- `rank_sites`: when explanations have the same fragment masses as the top explanation (e.g.
-  Phospho and Sulfo on the same residue), the one that most often wins with a gain over the
-  original hit in the same run takes the top position. Other explanations are not affected.
+- `rank_sites` orders the explanations of each spectrum (original hit or modification set) by
+  the rescoring score of their best candidate, and the sites within each modification set with
+  the site ranker (decoy sites as negatives) (was one ranking over all candidates). Every
+  candidate keeps its own rescoring score, q-value and PEP (was the best score of the spectrum,
+  moved to the ranker's choice).
 
 ### Removed
 
