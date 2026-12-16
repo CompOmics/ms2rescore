@@ -714,9 +714,9 @@ def score_scatter_plot(
         )
         return _style(figure)
 
-    before_best = _best_per_spectrum(before.psms)[["run", "spectrum_id", "score", "qvalue"]].rename(
-        columns={"score": "score_before", "qvalue": "qvalue_before"}
-    )
+    before_best = _best_per_spectrum(before.psms)[
+        ["run", "spectrum_id", "score", "qvalue"]
+    ].rename(columns={"score": "score_before", "qvalue": "qvalue_before"})
     after_best = _best_per_spectrum(after.psms)[
         ["run", "spectrum_id", "score", "qvalue", "is_decoy"]
     ].rename(columns={"score": "score_after", "qvalue": "qvalue_after"})
@@ -760,11 +760,19 @@ def score_scatter_plot(
 
     # Draw FDR thresholds
     if score_threshold_before:
-        fig.add_vline(x=score_threshold_before, line_dash="dash", line_color=_COLOR_REFERENCE, row=1, col=1)
-        fig.add_vline(x=score_threshold_before, line_dash="dash", line_color=_COLOR_REFERENCE, row=2, col=1)
+        fig.add_vline(
+            x=score_threshold_before, line_dash="dash", line_color=_COLOR_REFERENCE, row=1, col=1
+        )
+        fig.add_vline(
+            x=score_threshold_before, line_dash="dash", line_color=_COLOR_REFERENCE, row=2, col=1
+        )
     if score_threshold_after:
-        fig.add_hline(y=score_threshold_after, line_dash="dash", line_color=_COLOR_REFERENCE, row=1, col=1)
-        fig.add_hline(y=score_threshold_after, line_dash="dash", line_color=_COLOR_REFERENCE, row=1, col=2)
+        fig.add_hline(
+            y=score_threshold_after, line_dash="dash", line_color=_COLOR_REFERENCE, row=1, col=1
+        )
+        fig.add_hline(
+            y=score_threshold_after, line_dash="dash", line_color=_COLOR_REFERENCE, row=1, col=2
+        )
 
     return _style(fig)
 

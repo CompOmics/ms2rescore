@@ -30,12 +30,32 @@ def test_localise_reports_site_sets_from_peaks(tol, ppm):
             (S5, False, False, top_score - 0.1, 19.0),
             (DECOY, True, False, -3.0, 12.0),
         ]:
-            rows.append(dict(run="r", spectrum_id=sid, peptidoform=pf, decoy_site=decoy_site,
-                             original=original, score=score, hyperscore=hs, is_decoy=False))
+            rows.append(
+                {
+                    "run": "r",
+                    "spectrum_id": sid,
+                    "peptidoform": pf,
+                    "decoy_site": decoy_site,
+                    "original": original,
+                    "score": score,
+                    "hyperscore": hs,
+                    "is_decoy": False,
+                }
+            )
     for i in range(20):  # decoy-peptide spectra: no gain over their original
-        rows += [dict(run="r", spectrum_id=f"d{i}", peptidoform=pf, decoy_site=False, original=o,
-                      score=s, hyperscore=10.0, is_decoy=True)
-                 for pf, o, s in [("KEDISSPEP", True, 0.0), ("KEDIS[Phospho]SPEP", False, 1.0)]]
+        rows += [
+            {
+                "run": "r",
+                "spectrum_id": f"d{i}",
+                "peptidoform": pf,
+                "decoy_site": False,
+                "original": o,
+                "score": s,
+                "hyperscore": 10.0,
+                "is_decoy": True,
+            }
+            for pf, o, s in [("KEDISSPEP", True, 0.0), ("KEDIS[Phospho]SPEP", False, 1.0)]
+        ]
     df = pd.DataFrame(rows).assign(charge=2)
     df["modset"] = np.where(df.peptidoform.str.contains("Phospho"), "Phospho", "")
     df["group"] = pd.factorize(df.spectrum_id)[0]
