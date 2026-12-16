@@ -342,11 +342,6 @@
                     "type": "integer",
                     "default": 1
                 },
-                "exclude_mutations": {
-                    "description": "Exclude candidate modifications classified as amino acid substitutions.",
-                    "type": "boolean",
-                    "default": false
-                },
                 "fasta_file": {
                     "description": "Path to a FASTA file with protein sequences, used to validate amino acid combination candidates. Required if `aa_combinations` is greater than 0.",
                     "oneOf": [{ "type": "string" }, { "type": "null" }],

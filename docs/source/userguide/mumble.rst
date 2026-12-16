@@ -167,8 +167,6 @@ Option                         Default      Description
 ``modification_file``          bundled      Restriction list of Unimod modifications (TSV with
                                             ``unimod_id`` or ``name`` and optionally ``residue``).
 ``all_unimod_modifications``   ``false``    Use all of Unimod instead of the restriction list.
-``exclude_mutations``          ``false``    Exclude Unimod entries classified as amino acid
-                                            substitution.
 ``aa_combinations``            ``0``        Number of amino acids that may be added to the peptide as
                                             an explanation. Requires ``fasta_file``.
 ``fasta_file``                 ``null``     FASTA file to check that an extended peptide occurs in a
@@ -208,8 +206,7 @@ How it works
 2. **Generate candidates.** Mumble writes the original PSM, every explanation at every allowed
    site and, with ``include_mumble_decoys``, the decoy sites. Decoy peptides from the search
    get candidates as well. When explanations of different types give the same or nearly the
-   same fragment ions, Mumble keeps one, in the order extension, modification, substitution:
-   for example ``GPEPTIDE`` rather than ``[Carbamidomethyl]-PEPTIDE`` when the protein has Gly
+   same fragment ions, Mumble keeps the extension: for example ``GPEPTIDE`` rather than ``[Carbamidomethyl]-PEPTIDE`` when the protein has Gly
    before the peptide. A candidate identical to another PSM of the same spectrum is written
    once. See the
    `Mumble README <https://github.com/compomics/mumble#candidate-types>`_ for the exact rules.
@@ -271,9 +268,9 @@ and the FlashLFQ output count spectra in this way.
 The report has a *Mumble* tab for the spectra identified at ``report_fdr``: how many are
 reported with a Mumble candidate, have an ambiguity set of more than one, or have a mass shift
 that no candidate explains; the reported candidate types; the decoy to target ratio per
-candidate type (original, modification and substitution; decoy PSMs get no extension
-candidates); the spectra accepted before rescoring and after rescoring only; the most frequent
-modifications and substitutions; the precursor mass shift of the search engine PSM; the most
+candidate type (original and modification; decoy PSMs get no extension candidates); the
+spectra accepted before rescoring and after rescoring only; the most frequent modifications;
+the precursor mass shift of the search engine PSM; the most
 frequent unexplained mass shifts; and, with ``rank_sites``, the localisation outcome.
 
 With ``max_psm_rank_output`` above 1, the other candidates up to that rank are written to
@@ -382,8 +379,7 @@ Feature                             Meaning
 ``precursor_mod_loss_ratio``        Intensity fraction of the precursor after a neutral loss of the
                                     modification.
 ``delta_hyperscore_unmod``          Hyperscore of the PSM minus the hyperscore with one
-                                    modification removed (a substitution reverted to the residue of
-                                    the original PSM); minimum over the modifications.
+                                    modification removed; minimum over the modifications.
 ``mod_site_flank_matched``          Fraction of the four ions next to the site (b and y on both
                                     sides of the modified residue) that is matched; minimum over the
                                     modifications.
@@ -414,7 +410,6 @@ Known limitations
   labelled ``no_gain`` or ``decoy``.
 - Mumble only adds mass. A negative shift from a peptide that is too long is not explained.
 - With ``rename_to_usi``, decoy sites keep the native spectrum identifier.
-- Amino acid substitutions have no decoy sites; only ``modification_pep`` applies to them.
 - Runs with one spectrum file give DeepLC and IM2Deep little data for calibration; the log
   warns about this.
 - Memory use grows with the number of candidates. Mumble can multiply the number of PSMs

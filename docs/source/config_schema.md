@@ -115,7 +115,6 @@
   - **`isotope_errors`** *(array of integer)*: Precursor isotope errors (number of 13C spacings) to consider when matching a mass shift to a modification, e.g. `[0, 1]` to also find modifications when the first 13C peak was selected as the monoisotopic precursor. The assigned value is stored in PSM metadata `isotope_error` and corrects the `basic` feature generator's precursor mass error. Default: `[0]`.
   - **`aa_combinations`** *(integer)*: Number of amino acid combinations to consider as an additional mass-shift explanation, on top of Unimod modifications. Requires `fasta_file`. Increases runtime combinatorially; keep low. Default: `0`.
   - **`combination_length`** *(integer)*: Maximum number of modifications to combine per mass shift. Lower combination lengths are always included as well. Default: `1`.
-  - **`exclude_mutations`** *(boolean)*: Exclude candidate modifications classified as amino acid substitutions. Default: `false`.
   - **`fasta_file`**: Path to a FASTA file with protein sequences, used to validate amino acid combination candidates. Required if `aa_combinations` is greater than 0.
     - **One of**
       - *string*

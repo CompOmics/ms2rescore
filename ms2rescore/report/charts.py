@@ -934,13 +934,12 @@ def identification_overlap(
 MUMBLE_TYPE_COLORS = {
     "original": _COLOR_NEUTRAL,
     "modification": "#1B9E77",  # Teal
-    "substitution": "#D95F02",  # Orange
     "extension": "#7570B3",  # Violet
     "combination": "#E6AB02",  # Gold
 }
 _MUMBLE_TYPE_ORDER = list(MUMBLE_TYPE_COLORS)
-_MUMBLE_EXPLANATION_TYPES = ["modification", "substitution"]
-_MUMBLE_DECOY_RATIO_TYPES = ["original", "modification", "substitution"]
+_MUMBLE_EXPLANATION_TYPES = ["modification"]
+_MUMBLE_DECOY_RATIO_TYPES = ["original", "modification"]
 _LOCALISATION_STATUS_ORDER = [
     "confident",
     "ambiguous",
@@ -953,7 +952,7 @@ _LOCALISATION_STATUS_ORDER = [
 # Drawing order, back to front
 _MASS_SHIFT_COLORS = {
     "search engine peptide reported": _COLOR_NEUTRAL,
-    "mass shift unexplained": MUMBLE_TYPE_COLORS["substitution"],
+    "mass shift unexplained": "#D95F02",  # Orange
     "mumble candidate reported": MUMBLE_TYPE_COLORS["modification"],
 }
 
@@ -987,7 +986,7 @@ def mumble_candidate_types(spectra: pd.DataFrame) -> go.Figure:
 def mumble_top_explanations(spectra: pd.DataFrame, n: int = 20) -> go.Figure:
     """
     Horizontal bar charts of the most frequent reported explanations (``candidate_name``), one
-    panel per candidate type (modification, substitution) that occurs.
+    panel per candidate type (modification) that occurs.
 
     Parameters
     ----------
@@ -1117,8 +1116,8 @@ def mumble_localisation(spectra: pd.DataFrame, max_qvalue: float = 0.1) -> go.Fi
 
 def mumble_decoy_ratio(spectra: pd.DataFrame, fdr_threshold: float) -> go.Figure:
     """
-    Bar chart of decoy over target spectra per reported candidate type (original, modification,
-    substitution), with the FDR threshold as reference line.
+    Bar chart of decoy over target spectra per reported candidate type (original, modification),
+    with the FDR threshold as reference line.
 
     Parameters
     ----------

@@ -118,7 +118,7 @@ IM2Deep model performance can be visualized by plotting the predicted CCS agains
 description = """
 Spectra identified at {fdr_threshold:.2%} FDR (target, rank 1), with the candidate that is
 reported for each: the search engine peptide (original) or a Mumble candidate (modification,
-substitution, extension, or a combination of types).
+extension, or a combination of types).
 """
 
 [charts.mumble_candidate_types]
@@ -147,8 +147,8 @@ and spectra that are accepted after rescoring only.
 [charts.mumble_top_explanations]
 title = "Most frequent explanations per candidate type"
 description = """
-The {n} explanations that are reported most often for Unimod modifications and for amino acid
-substitutions. Extensions and candidates that combine several types are not shown.
+The {n} explanations that are reported most often for Unimod modifications. Extensions and
+candidates that combine several types are not shown.
 """
 
 [charts.mumble_mass_shift]

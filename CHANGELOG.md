@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   share reported with a Mumble candidate, with an ambiguity set of more than one, and with an
   unexplained mass shift; the reported candidate types; the decoy to target ratio per candidate
   type; the spectra accepted before rescoring and after rescoring only; the most frequent
-  modifications and substitutions; the precursor mass shift of the search engine PSM; the most
+  modifications; the precursor mass shift of the search engine PSM; the most
   frequent unexplained mass shifts; and, with `rank_sites`, the localisation outcome.
 - Mumble runs: `metadata["score_difference_to_rank1"]` on every written candidate, and
   `<output>.alternatives.tsv` with the other candidates up to `max_psm_rank_output`, without
@@ -46,10 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rank_sites`: when explanations have the same fragment masses as the top explanation (e.g.
   Phospho and Sulfo on the same residue), the one that most often wins with a gain over the
   original hit in the same run takes the top position. Other explanations are not affected.
-- `ms2` feature generator: `delta_hyperscore_unmod` also covers mumble amino acid
-  substitutions. Each substituted residue is reverted to the residue of the original PSM of the
-  spectrum (`metadata["original_psm"]`), and the least supported change gives the value
-  (was 0 for substitution candidates).
+
+### Removed
+
+- Mumble `exclude_mutations` option. Mumble no longer generates amino acid substitution
+  candidates.
 
 ### Fixed
 
