@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import psm_utils.io
+import ristretto
 from psm_utils import PSM, PSMList
 from ristretto import RescoreResult
 
@@ -606,41 +608,50 @@ def test_rescore_ranks_sites_on_all_candidates_before_rank_cut(tmp_path):
     assert first == {spec: pf for spec, pf in seen.items() if spec != "n"}
 
 
-def test_mumble_run_reports_rank1_with_ambiguity_set_and_alternatives(tmp_path):
+def test_mumble_run_reports_rank1_with_qvalues_per_group_and_lower_ranks_without(tmp_path):
     qvalues = {}
     for max_rank in (1, 4):
+        psm_list = _make_mumble_psm_list(seed=3)
+        candidates = [p for p in psm_list if p.metadata.get("original_psm") is False]
+        for i, psm in enumerate(candidates):  # two of three candidates are modifications
+            psm.metadata["candidate_type"] = "extension" if i % 3 == 2 else "modification"
+            psm.metadata["mumble_decoy_site"] = "False"
         root = str(tmp_path / f"max_rank_{max_rank}")
         config = {**MUMBLE_CONFIG, "max_psm_rank_output": max_rank}
-        out, result = rescoring.rescore(_make_mumble_psm_list(seed=3), config, root)
+        out, result = rescoring.rescore(psm_list, config, root)
+        psm_utils.io.write_file(out, root + ".tsv", filetype="tsv")
+        table = pd.read_csv(root + ".tsv", sep="\t", dtype={"spectrum_id": str})
 
-        first = {p.spectrum_id: p for p in out if p.metadata["equivalent_to_rank1"] == "False"}
-        assert len(first) == 60 == len(result.psms)
-        assert all(p.rank == 1 for p in first.values())
-        qvalues[max_rank] = {s: p.qvalue for s, p in first.items()}
+        # one rank-1 row per spectrum with a q-value, followed by its lower ranks without
+        assert len(result.psms) == 60 == (table["rank"] == 1).sum()
+        assert table["qvalue"].notna().equals(table["rank"] == 1)
+        assert table["rank"].max() == max_rank
+        assert (table["spectrum_id"] != table["spectrum_id"].shift()).sum() == 60
+        assert (
+            table.groupby("spectrum_id", sort=False)["rank"]
+            .apply(lambda r: list(r) == list(range(1, len(r) + 1)))
+            .all()
+        )
+        lower = table[table["rank"] > 1]
+        assert lower[["pep", "meta:peptidoform_qvalue", "meta:protein_qvalue"]].isna().all().all()
+        assert not {"meta:mumble_decoy_site", "meta:site_rank"} & set(table.columns)
+        qvalues[max_rank] = dict(zip(result.psms["spectrum_id"], result.psms["qvalue"]))
 
-        equivalent = [p for p in out if p.metadata["equivalent_to_rank1"] == "True"]
-        assert equivalent
-        for p in equivalent:
-            top = first[p.spectrum_id]
-            assert p.rank > 1 and p.is_decoy == top.is_decoy
-            assert top.score - 1 <= p.score <= top.score
-            assert (p.qvalue, p.pep) == (top.qvalue, top.pep)
+        # q-values from target-decoy competition within each FDR group
+        is_mod = table.loc[table["rank"] == 1, "meta:candidate_type"].eq("modification")
+        assert is_mod.any() and (~is_mod).any()
+        for group, psms in result.psms.groupby("fdr_group"):
+            expected = ristretto.evaluate(psms, run_col="run").psms["qvalue"]
+            assert np.allclose(psms["qvalue"], expected.loc[psms.index])
+        assert set(result.peptidoforms["fdr_group"]) == {"modification", "unmodified"}
 
-        reconstructed = _ristretto_utils.evaluate_after_from_psm_list(out, config)
+        # the report rebuilds the same q-values from the written file
+        reread = psm_utils.io.read_file(root + ".tsv", filetype="tsv")
+        reconstructed = _ristretto_utils.evaluate_after_from_psm_list(reread, config)
         assert np.allclose(
             reconstructed.psms.sort_values("spectrum_id")["qvalue"],
             result.psms.sort_values("spectrum_id")["qvalue"],
         )
-
-        alternatives_file = tmp_path / f"max_rank_{max_rank}.alternatives.tsv"
-        if max_rank == 1:
-            assert not alternatives_file.exists()
-        else:
-            alternatives = pd.read_csv(alternatives_file, sep="\t", dtype={"spectrum_id": str})
-            assert len(alternatives) and alternatives["qvalue"].isna().all()
-            assert alternatives["rank"].between(2, max_rank).all()
-            in_main = {(p.spectrum_id, str(p.peptidoform)) for p in out}
-            assert not in_main & set(zip(alternatives["spectrum_id"], alternatives["peptidoform"]))
 
     assert qvalues[1] == qvalues[4]
 

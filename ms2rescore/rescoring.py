@@ -16,15 +16,17 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
-import psm_utils.io
 import ristretto
 from psm_utils import PSMList
 from ristretto import RescoreResult
 
 from ms2rescore._ristretto_utils import (
     _build_features_dataframe,
+    _fix_constant_pep_result,
     _is_original_psm,
     _trim_and_evaluate,
+    evaluate_in_groups,
+    fdr_group,
     is_mumble_run,
     output_max_rank,
 )
@@ -53,11 +55,11 @@ def rescore(
     If ``decoy_sites`` is given, :py:func:`rank_sites` runs on every candidate of each spectrum
     before that trim, so the rank cut follows its order.
 
-    In a mumble run, q-values are computed per spectrum on the rank-1 PSMs (see
-    :py:func:`_rank_in_spectrum`), whatever ``max_psm_rank_output`` is. The returned PSMList
-    holds the rank-1 PSMs and their ambiguity sets (:py:func:`_split_lower_ranks`); the other
-    candidates up to ``max_psm_rank_output`` are written to
-    ``<output_file_root>.alternatives.tsv``.
+    In a mumble run, q-values are computed on the rank-1 PSM of each spectrum (see
+    :py:func:`_rank_in_spectrum`), within two FDR groups: modification candidates and all other
+    PSMs (:py:func:`~ms2rescore._ristretto_utils.evaluate_in_groups`). The returned PSMList holds
+    the rank-1 PSMs, each followed by the candidates of its spectrum up to rank
+    ``max_psm_rank_output`` without q-value (:py:func:`_add_lower_ranks`).
 
     Returns
     -------
@@ -95,18 +97,20 @@ def rescore(
             logger.info("Ranking modification-site candidates within spectra...")
             psm_list = rank_sites(psm_list, decoy_sites, config, output_file_root, peaks)
         mumble_run = is_mumble_run(config)
+        evaluate_kwargs = {
+            "run_col": "run",
+            "peptide_col": peptide_col,
+            "protein_col": protein_col,
+            "decoy_pattern": decoy_pattern,
+        }
         if mumble_run:
             all_psms, rank = psm_list, _rank_in_spectrum(scored, psm_list)
             all_scores = scored["score"].to_numpy(dtype=float)
-            scored = scored[rank == 1]
-        final_result = _trim_and_evaluate(
-            scored,
-            output_max_rank(config),
-            run_col="run",
-            peptide_col=peptide_col,
-            protein_col=protein_col,
-            decoy_pattern=decoy_pattern,
-        )
+            top = rank == 1
+            groups = np.array([fdr_group(psm) for psm in psm_list], dtype=object)
+            final_result = evaluate_in_groups(scored[top], groups[top], **evaluate_kwargs)
+        else:
+            final_result = _trim_and_evaluate(scored, output_max_rank(config), **evaluate_kwargs)
         # _trim_and_evaluate() calls ristretto.evaluate(), which always returns empty
         # feature_weights/n_iterations (no training occurs there) -- carry over the real
         # values from ml_result, the actual ristretto.rescore() call above.
@@ -127,9 +131,10 @@ def rescore(
     psm_list["pep"] = final_result.psms["pep"].to_numpy()
     psm_list.set_ranks(lower_score_better=False)
 
-    psm_list, final_result = _fix_constant_pep(
-        psm_list, final_result, peptide_col, protein_col, decoy_pattern
-    )
+    if not mumble_run:  # in a mumble run, fixed per FDR group
+        psm_list, final_result = _fix_constant_pep(
+            psm_list, final_result, peptide_col, protein_col, decoy_pattern
+        )
 
     _write_group_metadata(psm_list, final_result.psms, final_result.peptidoforms, "peptidoform")
     if final_result.peptides is not None:
@@ -148,21 +153,9 @@ def rescore(
         )
 
     if mumble_run:
-        psm_list, alternatives = _split_lower_ranks(
-            psm_list,
-            all_psms,
-            all_scores,
-            rank,
-            float(config.get("equivalent_score_margin", 1.0)),
-            int(config["max_psm_rank_output"]),
+        psm_list = _add_lower_ranks(
+            psm_list, all_psms, all_scores, rank, int(config["max_psm_rank_output"])
         )
-        if output_file_root and len(alternatives):
-            logger.info(
-                f"Writing lower-ranked candidates to {output_file_root}.alternatives.tsv..."
-            )
-            psm_utils.io.write_file(
-                alternatives, output_file_root + ".alternatives.tsv", filetype="tsv"
-            )
 
     return psm_list, final_result
 
@@ -193,22 +186,18 @@ def _rank_within_groups(groups: np.ndarray, order: np.ndarray) -> np.ndarray:
     return rank
 
 
-def _split_lower_ranks(
+def _add_lower_ranks(
     top: PSMList,
     all_psms: PSMList,
     scores: np.ndarray,
     rank: np.ndarray,
-    margin: float,
     max_rank: int,
-) -> tuple[PSMList, PSMList]:
+) -> PSMList:
     """
-    Add the ambiguity set of each spectrum to its rank-1 PSM; collect the other candidates.
+    Follow each rank-1 PSM with the candidates of its spectrum up to rank ``max_rank``.
 
-    A candidate with the same target/decoy status as rank 1 and a score at most ``margin``
-    below it is in the ambiguity set: it is returned after its rank-1 PSM, with its own score
-    and rank, the q-value and PEP of rank 1, and ``metadata["equivalent_to_rank1"] = "True"``.
-    Other candidates ranked at most ``max_rank`` are returned as alternatives, without q-value
-    or PEP. Every returned PSM gets ``metadata["score_difference_to_rank1"]``.
+    Lower ranks keep their own score and rank, and get no q-value or PEP. Their spectrum-level
+    metadata (``SPECTRUM_KEYS``) is empty. ``DROPPED_KEYS`` are removed from every row.
 
     Parameters
     ----------
@@ -218,51 +207,30 @@ def _split_lower_ranks(
         All candidates, rank 1 included.
     scores, rank
         Score and rank in spectrum of each PSM in ``all_psms``.
-    margin
-        ``equivalent_score_margin``.
     max_rank
         ``max_psm_rank_output``.
 
-    Returns
-    -------
-    tuple[PSMList, PSMList]
-        Rank-1 PSMs, each followed by its ambiguity set, and the alternatives.
-
     """
-    by_spectrum = {(psm.run, psm.spectrum_id): psm for psm in top}
-    for psm in top:
-        psm.metadata.update(
-            {"equivalent_to_rank1": "False", "score_difference_to_rank1": "0.0000"}
-        )
-    top_score = {key: float(psm.score) for key, psm in by_spectrum.items()}
-    equivalent, alternatives = defaultdict(list), []
+    keys = {(psm.run, psm.spectrum_id) for psm in top}
+    lower = defaultdict(list)
     for psm, score, r in zip(all_psms, scores, rank):
         key = (psm.run, psm.spectrum_id)
-        if r == 1 or key not in by_spectrum:
-            continue
-        first = by_spectrum[key]
-        difference = top_score[key] - score
-        in_set = bool(psm.is_decoy) == bool(first.is_decoy) and difference <= margin
-        if not in_set and r > max_rank:
-            continue
-        for k in first.metadata:  # same metadata keys (TSV columns) as the rank-1 PSMs
-            psm.metadata.setdefault(k, "")
-        psm.score, psm.rank = float(score), int(r)
-        psm.metadata["score_difference_to_rank1"] = f"{difference:.4f}"
-        if in_set:
-            psm.qvalue, psm.pep = first.qvalue, first.pep
-            psm.metadata["equivalent_to_rank1"] = "True"
-            equivalent[key].append(psm)
-        else:
-            psm.qvalue, psm.pep = None, None
-            psm.metadata["equivalent_to_rank1"] = "False"
-            alternatives.append(psm)
+        if 1 < r <= max_rank and key in keys:
+            psm.score, psm.rank, psm.qvalue, psm.pep = float(score), int(r), None, None
+            lower[key].append(psm)
+    columns = {k for psm in top for k in psm.metadata} - set(DROPPED_KEYS)
     rows = []
     for psm in top:
         rows.append(psm)
-        rows.extend(sorted(equivalent[(psm.run, psm.spectrum_id)], key=lambda p: p.rank))
-    alternatives.sort(key=lambda p: (str(p.run), str(p.spectrum_id), p.rank))
-    return PSMList(psm_list=rows), PSMList(psm_list=alternatives)
+        rows.extend(sorted(lower[(psm.run, psm.spectrum_id)], key=lambda p: p.rank))
+    for psm in rows:
+        for k in DROPPED_KEYS:
+            psm.metadata.pop(k, None)
+        if psm.rank > 1:
+            psm.metadata.update(dict.fromkeys(set(SPECTRUM_KEYS) & columns, ""))
+        for k in columns:  # same metadata keys (TSV columns) on every row
+            psm.metadata.setdefault(k, "")
+    return PSMList(psm_list=rows)
 
 
 def _write_group_metadata(
@@ -275,17 +243,24 @@ def _write_group_metadata(
     """
     Write a rollup's score/qvalue/pep onto each PSM's metadata, keyed by ``group_col``.
 
+    If the rollup has column ``fdr_group`` (mumble runs), it is keyed by FDR group and
+    ``group_col`` together.
+
     For protein-level rollups computed with ``decoy_pattern`` set, ristretto's
     ``picked_rollup`` strips the decoy pattern from each group key (picked-protein
     competition, Savitski et al. 2015), so it must be stripped from ``psms[group_col]``
     the same way before the lookup.
 
     """
-    lookup = rollup.set_index(group_col)[["score", "qvalue", "pep"]].to_dict(orient="index")
+    key_cols = [c for c in ("fdr_group", group_col) if c in rollup.columns]
+    lookup = rollup.set_index(key_cols)[["score", "qvalue", "pep"]].to_dict(orient="index")
     strip_pattern = re.compile(decoy_pattern) if group_col == "protein" and decoy_pattern else None
-    for psm, group_key in zip(psm_list, psms[group_col]):
-        if strip_pattern is not None:
-            group_key = strip_pattern.sub("", group_key)
+    group_keys = psms[group_col]
+    if strip_pattern is not None:
+        group_keys = group_keys.map(lambda k: strip_pattern.sub("", k))
+    if len(key_cols) == 2:
+        group_keys = list(zip(psms["fdr_group"], group_keys))
+    for psm, group_key in zip(psm_list, group_keys):
         values = lookup[group_key]
         psm.metadata.update(
             {
@@ -294,73 +269,6 @@ def _write_group_metadata(
                 f"{group_col}_pep": values["pep"],
             }
         )
-
-
-def _fix_constant_pep_result(
-    result: RescoreResult,
-    peptide_col: str | None,
-    protein_col: str | None,
-    decoy_pattern: str | None,
-) -> tuple[RescoreResult, np.ndarray | None]:
-    """
-    Detect and fix constant PEP (all 1.0) on a single ``RescoreResult``.
-
-    Removes decoy PSMs that score higher than the best target, then recomputes q-values,
-    PEPs, and the peptidoform/peptide/protein rollups from scratch on the corrected
-    population -- the original per-row values (and rollups derived from them) are products
-    of the broken calibration and must not be carried forward.
-
-    Returns
-    -------
-    tuple[RescoreResult, numpy.ndarray | None]
-        The (possibly fixed) result, and the boolean keep-mask applied to ``result.psms`` --
-        or ``None`` if no fix was needed/possible, in which case ``result`` is unchanged.
-
-    """
-    psms = result.psms
-    if not (psms["pep"] == 1.0).all():
-        return result, None
-
-    logger.warning(
-        "Attempting to fix constant PEP values by removing decoy PSMs that score higher than the "
-        "best target PSM."
-    )
-    max_target_score = psms["score"][~psms["is_decoy"]].max()
-    higher_scoring_decoys = psms["is_decoy"].to_numpy() & (
-        psms["score"].to_numpy() > max_target_score
-    )
-
-    if not higher_scoring_decoys.any():
-        logger.warning("No decoys scoring higher than the best target found. Skipping fix.")
-        return result, None
-
-    keep = ~higher_scoring_decoys
-    logger.warning(f"Removed {higher_scoring_decoys.sum()} decoy PSMs.")
-    filtered_psms = psms[keep]
-    if filtered_psms["is_decoy"].nunique() < 2:
-        # No decoys (or no targets) remain to recompute a competition against -- an extreme
-        # edge case of an already-degenerate input. Keep the filtered rows as-is rather than
-        # erroring on ristretto.evaluate()'s target/decoy requirement.
-        logger.warning(
-            "Cannot recompute q-values/PEP/rollups after removing decoys: no decoys remain "
-            "in the corrected population. Keeping filtered rows with their prior values."
-        )
-        return replace(result, psms=filtered_psms), keep
-
-    fixed = ristretto.evaluate(
-        filtered_psms,
-        run_col="run" if "run" in filtered_psms.columns else None,
-        peptide_col=peptide_col,
-        protein_col=protein_col,
-        decoy_pattern=decoy_pattern,
-        multi_rank_rescoring=True,
-    )
-    # ristretto.evaluate() always returns empty feature_weights/n_iterations (no training
-    # occurs there) -- carry over the real values already present on the input result.
-    fixed = replace(
-        fixed, feature_weights=result.feature_weights, n_iterations=result.n_iterations
-    )
-    return fixed, keep
 
 
 def _fix_constant_pep(
@@ -407,6 +315,17 @@ LOCALISATION_KEYS = [
     "localisation_confidence",
     "localisation_qvalue",
 ]
+
+
+# metadata that describes the spectrum, left empty on lower ranks
+SPECTRUM_KEYS = ["localisation_status", *LOCALISATION_KEYS] + [
+    f"{level}_{value}"
+    for level in ("peptidoform", "peptide", "protein")
+    for value in ("score", "qvalue", "pep")
+]
+
+# mumble metadata that is not written to the output
+DROPPED_KEYS = ["site_rank", "mumble_decoy_site"]
 
 
 def rank_sites(

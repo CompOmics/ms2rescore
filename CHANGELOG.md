@@ -15,26 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   site set comes from the observed site-determining fragments; the PEPs from target-decoy
   competition with decoy sites (site) and decoy-peptide spectra (gain over the original hit).
   Fragments are matched within `tolerance_value` in `tolerance_mode` (Da or ppm).
-- `equivalent_score_margin` (default `1`): in mumble runs, the candidates of a spectrum with the
-  same target/decoy status as rank 1 and a score at most this margin below it are written after
-  rank 1 in the main output, with their own score and rank, the q-value and PEP of rank 1, and
-  `metadata["equivalent_to_rank1"]` `True`. `0` adds exact ties only.
 - Report: a Mumble tab in mumble runs, for the spectra identified at `report_fdr` (rank 1): the
-  share reported with a Mumble candidate, with an ambiguity set of more than one, and with an
-  unexplained mass shift; the reported candidate types; the decoy to target ratio per candidate
+  share reported with a Mumble candidate and with an unexplained mass shift; the reported candidate types; the decoy to target ratio per candidate
   type; the spectra accepted before rescoring and after rescoring only; the most frequent
   modifications; the precursor mass shift of the search engine PSM; the most
   frequent unexplained mass shifts; and, with `rank_sites`, the localisation outcome.
-- Mumble runs: `metadata["score_difference_to_rank1"]` on every written candidate, and
-  `<output>.alternatives.tsv` with the other candidates up to `max_psm_rank_output`, without
-  q-value or PEP. `ms2rescore-report` includes its PSMs in the counts before rescoring.
 
 ### Changed
 
 - Mumble runs: q-values and PEPs are computed on the rank-1 candidate of each spectrum, whatever
-  `max_psm_rank_output` is (was all candidates up to that rank as independent PSMs). The main
-  output holds rank 1 and its ambiguity set (`equivalent_score_margin`); the report, the log
-  and the FlashLFQ output use rank 1 only. With `rank_sites`, rank 1 is the best target or decoy
+  `max_psm_rank_output` is (was all candidates up to that rank as independent PSMs), with
+  target-decoy competition within two groups: modification candidates and all other PSMs. The
+  peptidoform q-values are computed per group as well; `psms.tsv` and `peptidoforms.tsv` get
+  column `fdr_group`. The output holds one row per spectrum; with `max_psm_rank_output` above 1,
+  the lower ranks follow their rank-1 row without q-value, PEP or spectrum-level metadata. The
+  report, the log and the FlashLFQ output use rank 1 only. `site_rank` and `mumble_decoy_site`
+  are not written. With `rank_sites`, rank 1 is the best target or decoy
   candidate in ranker order, whichever scores higher; otherwise the best score, with ties going
   to the candidate that comes first in the input.
 - `rank_sites`: `site_probability` and `mod_probability` are no longer written; the

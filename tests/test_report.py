@@ -143,39 +143,37 @@ def test_generate_report_adds_mumble_tab_for_mumble_runs(psm_list, before_after,
                 "candidate_name": "Phospho" if mumble else "",
                 "mass_shift": "79.966331" if mumble else "0.0",
                 "unexplained_mass_shift": "False",
-                "equivalent_to_rank1": "False",
             }
         )
     psm_list[0].metadata.update({"mass_shift": "-12.5", "unexplained_mass_shift": "True"})
     psm_list[11].qvalue = 0.005  # accepted decoy with a Mumble candidate
-    in_set = PSM(
+    lower_rank = PSM(  # rank 2 of a mumble run, without q-value
         peptidoform="PEPTIDEAK/2",
         spectrum_id="1",
         run="run1",
         is_decoy=False,
         score=19.5,
-        qvalue=0.002,
-        pep=0.5,
         rank=2,
-        metadata={"candidate_type": "modification", "equivalent_to_rank1": "True"},
+        metadata={"candidate_type": "modification"},
         rescoring_features={"feature_a": 1.0, "feature_b": 2.0},
     )
-    with_set = PSMList(psm_list=list(psm_list) + [in_set])
+    with_lower_rank = PSMList(psm_list=list(psm_list) + [lower_rank])
     prefix = str(tmp_path / "test.ms2rescore")
     report_file = tmp_path / "test.ms2rescore.report.html"
 
     for psm_generator, has_tab in [({"mumble": {}}, True), ({}, False)]:
         config = {"ms2rescore": {"psm_generator": psm_generator}}
         data = ReportData.from_run(
-            with_set, FEATURE_NAMES, config=config, before=before, after=after
+            with_lower_rank, FEATURE_NAMES, config=config, before=before, after=after
         )
+        assert len(data.psm_df) == len(psm_list)
         generate_report(prefix, data)
         content = report_file.read_text(encoding="utf-8")
         assert ("Most frequent explanations" in content) == has_tab
 
-    # 10 identified target spectra: 5 with a Mumble candidate, 1 with a set, 1 unexplained
+    # 10 identified target spectra: 5 with a Mumble candidate, 1 unexplained
     context = _get_mumble_context(data.psm_df, data.fdr_threshold)
-    assert [card["number"] for card in context["cards"]] == [10, 5, 1, 1]
+    assert [card["number"] for card in context["cards"]] == [10, 5, 1]
     titles = [chart["title"] for chart in context["charts"]]
     assert "Decoy to target ratio per candidate type" in titles
     assert "Identifications gained by rescoring" in titles
@@ -259,14 +257,15 @@ def test_from_files_reconstructs_before_and_after_without_any_table_files(tmp_pa
     assert len(data.after.peptidoforms) == 14
 
 
-def test_from_files_counts_the_alternatives_of_a_mumble_run_before_rescoring(tmp_path):
+def test_from_files_counts_lower_ranks_of_a_mumble_run_before_rescoring(tmp_path):
     prefix = _write_regen_fixture(tmp_path)
     config_file = Path(prefix + ".full-config.json")
     config = json.loads(config_file.read_text())
     config["ms2rescore"]["psm_generator"] = {"mumble": {}}
     config_file.write_text(json.dumps(config))
-    # Search engine decoys that were the best PSM of spectra 0-3 and lost in rescoring
-    lost_decoys = [
+    main_only = ReportData.from_files(prefix)
+    # Search engine decoys that were the best PSM of spectra 0-3 and are rank 2 after rescoring
+    lower_ranks = [
         PSM(
             peptidoform=f"KEDITPE{'ACDE'[i]}K/2",
             spectrum_id=str(i),
@@ -276,12 +275,13 @@ def test_from_files_counts_the_alternatives_of_a_mumble_run_before_rescoring(tmp
             rank=2,
             protein_list=["rev_PROT"],
             provenance_data={"before_rescoring_score": str(float(10 - i) + 5)},
+            rescoring_features={"feature_a": 0.0, "feature_b": 0.0},
         )
         for i in range(4)
     ]
-    main_only = ReportData.from_files(prefix)
+    psm_list = psm_utils.io.read_file(prefix + ".tsv", filetype="tsv")
     psm_utils.io.write_file(
-        PSMList(psm_list=lost_decoys), prefix + ".alternatives.tsv", filetype="tsv"
+        PSMList(psm_list=list(psm_list) + lower_ranks), prefix + ".tsv", filetype="tsv"
     )
 
     data = ReportData.from_files(prefix)
@@ -291,8 +291,8 @@ def test_from_files_counts_the_alternatives_of_a_mumble_run_before_rescoring(tmp
     targets = before.loc[~before["is_decoy"], "qvalue"]
     main_only_targets = main_only.before.psms.set_index("spectrum_id")["qvalue"]
     assert (targets > main_only_targets.loc[targets.index]).all()
-    # "After" and the PSM table are read from the main file only
-    assert len(data.after.psms) == len(main_only.after.psms)
+    # "After" and the PSM table hold the rank-1 PSMs only
+    assert np.allclose(data.after.psms["qvalue"], main_only.after.psms["qvalue"])
     assert len(data.psm_df) == len(main_only.psm_df)
 
 

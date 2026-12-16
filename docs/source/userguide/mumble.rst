@@ -139,10 +139,9 @@ Then run:
 
     ms2rescore -c config.json -p results.sage.tsv -s spectra/ -o out/results
 
-``out/results.tsv`` holds one reported candidate per spectrum with the spectrum's q-value,
-followed by the candidates that score about as well (see :ref:`mumble-output`). With
-``max_psm_rank_output`` above 1, the other candidates up to that rank are written to
-``out/results.alternatives.tsv``.
+``out/results.tsv`` holds one reported candidate per spectrum with the spectrum's q-value
+(see :ref:`mumble-output`). With ``max_psm_rank_output`` above 1, the other candidates up to
+that rank follow it, without q-value.
 
 
 Configuration options
@@ -186,12 +185,8 @@ Option                               Default     Description
 ``mumble_matched_ions_threshold``    ``0.5``     Remove Mumble candidates whose fraction of matched
                                                  fragment ions is below this fraction of the
                                                  original PSM's. ``0`` keeps every candidate.
-``equivalent_score_margin``          ``1``       Candidates at most this score below rank 1 are
-                                                 written to the main output as its ambiguity set.
-                                                 ``0`` adds exact ties only.
-``max_psm_rank_output``              ``1``       Highest rank written to
-                                                 ``<output>.alternatives.tsv``. Does not change
-                                                 the q-values.
+``max_psm_rank_output``              ``1``       Highest rank written per spectrum. Does not
+                                                 change the q-values.
 ``feature_generators.ms2``           (none)      ``add_mod_info: true`` adds the
                                                  modification-aware features below.
 ``tolerance_value``                  ``0.02``    Fragment tolerance in Da for annotation, site sets
@@ -232,7 +227,10 @@ How it works
    compete on their rescoring score. Ties go to the candidate that comes first in the Mumble
    output.
 10. **FDR.** q-values and PEPs are computed on the rank-1 candidates only, one per spectrum,
-    with target-decoy competition.
+    with target-decoy competition within two groups: modification candidates
+    (``candidate_type`` contains ``modification``) and all other PSMs (search engine PSMs and
+    other candidates). The peptidoform q-values are computed per group as well; the peptide
+    and protein q-values over all PSMs together.
 11. **Output.** See :ref:`mumble-output`.
 
 
@@ -241,65 +239,41 @@ How it works
 Output files
 ------------
 
-``<output>.tsv`` holds per spectrum:
+``<output>.tsv`` holds one row per spectrum: the rank-1 candidate, with ``rank`` 1 and the
+q-value and PEP of the spectrum. With ``max_psm_rank_output`` above 1, the candidates ranked 2
+to that value follow their rank-1 row, with their own ``score`` and ``rank`` and without
+q-value or PEP. The spectrum-level columns (localisation outcome, peptidoform, peptide and
+protein q-values) are empty on these rows. The q-values do not depend on
+``max_psm_rank_output``.
 
-- the rank-1 candidate, with ``rank`` 1 and the q-value and PEP of the spectrum;
-- its *ambiguity set*: the candidates with the same target/decoy status and a ``score`` at
-  most ``equivalent_score_margin`` (default 1) below rank 1, with ``rank`` 2, 3, ... and their
-  own ``score``. They get the q-value and PEP of rank 1.
-
-====================================  =============================================================
-Column                                Meaning
-====================================  =============================================================
-``rank``                              Rank of the candidate in its spectrum, targets and decoys
-                                      together. 1 is the reported candidate.
-``meta:equivalent_to_rank1``          ``True`` for a candidate of the ambiguity set, ``False`` for
-                                      rank 1.
-``meta:score_difference_to_rank1``    ``score`` of rank 1 minus the ``score`` of the candidate.
-====================================  =============================================================
-
-The q-value of a spectrum states that the spectrum is identified at that FDR and that the
-reported candidate or one of its ambiguity set is the peptidoform; it is not a q-value for each
-candidate of the set separately. Count identifications on ``rank`` 1 only. The report, the log
-and the FlashLFQ output count spectra in this way.
+The ``qvalue`` of a modification candidate comes from the competition among modification
+candidates, that of any other PSM from the competition among the other PSMs. A threshold on
+``qvalue`` therefore controls the FDR in each group. Count identifications on ``rank`` 1 only.
+The report, the log and the FlashLFQ output count spectra in this way.
 
 The report has a *Mumble* tab for the spectra identified at ``report_fdr``: how many are
-reported with a Mumble candidate, have an ambiguity set of more than one, or have a mass shift
-that no candidate explains; the reported candidate types; the decoy to target ratio per
-candidate type (original and modification; decoy PSMs get no extension candidates); the
-spectra accepted before rescoring and after rescoring only; the most frequent modifications;
-the precursor mass shift of the search engine PSM; the most
-frequent unexplained mass shifts; and, with ``rank_sites``, the localisation outcome.
+reported with a Mumble candidate or have a mass shift that no candidate explains; the reported
+candidate types; the decoy to target ratio per candidate type (original and modification;
+decoy PSMs get no extension candidates); the spectra accepted before rescoring and after
+rescoring only; the most frequent modifications; the precursor mass shift of the search engine
+PSM; the most frequent unexplained mass shifts; and, with ``rank_sites``, the localisation
+outcome. A report regenerated with ``ms2rescore-report`` counts the search engine PSMs in the
+output file before rescoring; search engine PSMs ranked below ``max_psm_rank_output`` after
+rescoring are not in the file and are not counted.
 
-With ``max_psm_rank_output`` above 1, the other candidates up to that rank are written to
-``<output>.alternatives.tsv``, with ``rank``, ``score`` and ``meta:score_difference_to_rank1``
-and without q-value or PEP. Candidates of the other target/decoy status than rank 1 are never
-in the ambiguity set. The q-values do not depend on ``max_psm_rank_output``. A report
-regenerated with ``ms2rescore-report`` includes the PSMs of the alternatives file in the counts
-before rescoring; search engine PSMs ranked below ``max_psm_rank_output`` after rescoring are in
-neither file and are not counted.
-
-With ``rank_sites``, the ranker's order takes precedence over the rescoring score. The
-``score`` of a candidate is then the score of its position, not its own: the best rescoring
-score of the spectrum goes to the ranker's rank 1, the second best to rank 2, and so on. The
-ambiguity set therefore holds the candidates the ranker puts right after rank 1, as many as the
-spectrum has rescoring scores within the margin of its best score. A candidate in the set can
-have a lower rescoring score of its own, and a candidate outside it a higher one. For the sites
-and modifications that the fragments cannot separate, use ``localisation_set`` and
-``localisation_alternatives``.
+With ``rank_sites``, rank 1 follows the ranker's order. For the sites and modifications that
+the fragments cannot separate, use ``localisation_set`` and ``localisation_alternatives``.
 
 
 Reading the localisation output
 --------------------------------
 
 With ``rank_sites``, every PSM gets the columns below. The localisation columns describe the
-spectrum and are the same for all its candidates.
+spectrum; they are filled on the rank-1 row only.
 
 ==================================  ============================================================
 Column                              Meaning
 ==================================  ============================================================
-``meta:site_rank``                  Rank of the candidate in its spectrum, over all candidates
-                                    including decoy sites. 1 is the best.
 ``meta:site_score``                 Site-ranker log-odds; comparable within a spectrum only.
 ``meta:localisation_status``        Outcome of the spectrum (see the next table).
 ``meta:localisation_set``           Sites the observed fragments cannot tell apart from the top
@@ -354,8 +328,6 @@ Filtering:
   several identifications.
 - ``localisation_alternatives`` lists modifications that the fragments cannot separate from the
   reported one. The reported modification is the one with the best rescoring score.
-- In a spectrum where a decoy site wins, the best returned candidate has ``site_rank`` 2 or
-  higher, because decoy sites are not written.
 
 The log reports the share of target spectra per status and the largest feature weights of the
 site ranker. The weights are written to ``<output>.site_weights.tsv``: one row per feature, one column per cross-validation fold and

@@ -194,8 +194,8 @@ def mumble_spectra(psm_df: pd.DataFrame, fdr_threshold: float) -> pd.DataFrame:
     Columns: ``is_decoy``, ``candidate_type`` (combinations of types as ``combination``), ``candidate_name``,
     ``mass_shift`` of the search engine PSM in Da, ``mass_shift_group`` (Mumble candidate
     reported, search engine peptide reported, or mass shift unexplained),
-    ``localisation_status``, ``localisation_qvalue``, ``n_equivalent`` (ambiguity-set rows) and
-    ``before_qvalue`` (search engine q-value of the PSM the reported candidate is derived from).
+    ``localisation_status``, ``localisation_qvalue`` and ``before_qvalue`` (search engine
+    q-value of the PSM the reported candidate is derived from).
     """
     top = psm_df[(psm_df["rank"] == 1) & (psm_df["qvalue"] <= fdr_threshold)]
     meta = pd.DataFrame(list(top["metadata"]), index=top.index)
@@ -228,7 +228,6 @@ def mumble_spectra(psm_df: pd.DataFrame, fdr_threshold: float) -> pd.DataFrame:
             "localisation_qvalue": pd.to_numeric(
                 column("localisation_qvalue", np.nan), errors="coerce"
             ),
-            "n_equivalent": top.get("n_equivalent", 0),
             "before_qvalue": pd.to_numeric(
                 pd.Series(before_qvalue, index=top.index), errors="coerce"
             ),
@@ -261,11 +260,6 @@ def _get_mumble_context(psm_df: pd.DataFrame, fdr_threshold: float) -> dict:
                 "Mumble candidate reported",
                 int((spectra["candidate_type"] != "original").sum()),
                 "card-bg-green",
-            ),
-            card(
-                "Ambiguity set of more than one",
-                int((spectra["n_equivalent"] > 0).sum()),
-                "card-bg-blue",
             ),
             card(
                 "Mass shift unexplained",

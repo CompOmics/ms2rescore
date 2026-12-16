@@ -258,7 +258,7 @@ def rescore(configuration: dict, psm_list: PSMList | None = None) -> None:
     if config["write_flashlfq"]:
         logger.info(f"Writing output to {output_file_root}.flashlfq.tsv...")
         psm_utils.io.write_file(
-            _ristretto_utils.without_equivalent_rows(psm_list),
+            _ristretto_utils.with_qvalue(psm_list),
             output_file_root + ".flashlfq.tsv",
             filetype="flashlfq",
             fdr_threshold=config["report_fdr"],
