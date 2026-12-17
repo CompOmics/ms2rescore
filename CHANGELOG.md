@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `localisation_set`, `localisation_alternatives`, `localisation_pep`, `modification_pep`,
   `localisation_confidence`, `localisation_qvalue`; see `ms2rescore.localisation.localise`). The
   site set comes from the observed site-determining fragments; the PEPs from target-decoy
-  competition with decoy sites (site) and decoy-peptide spectra (gain over the original hit).
+  competition with decoy sites (site) and decoy-peptide spectra (gain over the original PSM the
+  candidate was derived from).
   Fragments are matched within `tolerance_value` in `tolerance_mode` (Da or ppm).
 - Report: a Mumble tab in mumble runs, for the spectra identified at `report_fdr` (rank 1): the
   share reported with a Mumble candidate and with an unexplained mass shift; the reported candidate types; the decoy to target ratio per candidate
@@ -27,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_psm_rank_output` is (was all candidates up to that rank as independent PSMs), with
   target-decoy competition within two groups: modification candidates and all other PSMs. The
   peptidoform q-values are computed per group as well; `psms.tsv` and `peptidoforms.tsv` get
-  column `fdr_group`. The output holds one row per spectrum; with `max_psm_rank_output` above 1,
+  column `fdr_group`. A warning is logged for each group in which no PSM reaches `report_fdr`.
+  The output holds one row per spectrum; with `max_psm_rank_output` above 1,
   the lower ranks follow their rank-1 row without q-value, PEP or spectrum-level metadata. The
   report, the log and the FlashLFQ output use rank 1 only. `site_rank` and `mumble_decoy_site`
   are not written. With `rank_sites`, rank 1 is the best target or decoy

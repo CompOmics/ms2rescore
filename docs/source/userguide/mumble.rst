@@ -251,6 +251,11 @@ candidates, that of any other PSM from the competition among the other PSMs. A t
 ``qvalue`` therefore controls the FDR in each group. Count identifications on ``rank`` 1 only.
 The report, the log and the FlashLFQ output count spectra in this way.
 
+q-values are computed as (decoys + 1) / targets within each group. A group needs about
+100 x (decoys + 1) target PSMs to reach 1%, so with few spectrum files the modification group can
+have no PSM at or below 1%; the log then warns for that group. Use more spectrum files or a looser
+threshold for that group.
+
 The report has a *Mumble* tab for the spectra identified at ``report_fdr``: how many are
 reported with a Mumble candidate or have a mass shift that no candidate explains; the reported
 candidate types; the decoy to target ratio per candidate type (original and modification;
@@ -282,7 +287,7 @@ Column                              Meaning
                                     candidate, for example Sulfo next to Phospho.
 ``meta:localisation_pep``           Probability that the true site is not in the set.
 ``meta:modification_pep``           Probability that the modification explains the spectrum no
-                                    better than the original PSM.
+                                    better than the original PSM it was added to.
 ``meta:localisation_confidence``    (1 - ``modification_pep``) x (1 - ``localisation_pep``).
 ``meta:localisation_qvalue``        Expected fraction of wrong calls among the target spectra
                                     with at least this confidence.
@@ -299,7 +304,7 @@ Status                  Meaning
 ``original``            The original (unmodified) PSM is the best explanation.
 ``decoy``               A decoy site scores higher than every real site of the modification.
 ``no_gain``             The modification does not explain the spectrum better than the
-                        original PSM (``modification_pep`` at least 0.5).
+                        original PSM it was added to (``modification_pep`` at least 0.5).
 ``low_confidence``      Confidence below 0.5.
 ``unranked``            The spectrum has no competing candidates.
 ======================  =====================================================================
@@ -314,8 +319,11 @@ How the numbers are computed:
   candidate outside it is compared with the margin of the best decoy site over its competitors,
   over all spectra of the run, and converted into a posterior error probability with an
   isotonic fit. Decoy sites with the same fragment masses as a real site do not take part.
-- **modification_pep.** The hyperscore gain of the top candidate over the original PSM is
-  compared with the same gain in spectra of decoy peptides, which have no true modification.
+- **modification_pep.** The hyperscore gain of the top candidate over the original PSM it was
+  derived from (the same sequence, or the shorter sequence of an extension, without the Mumble
+  modifications) is compared with the same gain in spectra of decoy peptides, which have no
+  true modification. If that original PSM is not among the PSMs of the spectrum,
+  ``modification_pep`` is 1 and the log reports how many spectra this applies to.
 - **localisation_qvalue.** Running mean of (1 - ``localisation_confidence``) over the target
   spectra sorted by confidence.
 

@@ -656,6 +656,43 @@ def test_mumble_run_reports_rank1_with_qvalues_per_group_and_lower_ranks_without
     assert qvalues[1] == qvalues[4]
 
 
+def test_fdr_group_that_cannot_reach_the_threshold_is_reported(caplog):
+    rng = np.random.default_rng(0)
+    rows = []
+    for group, n_target, n_decoy in [("unmodified", 400, 40), ("modification", 30, 5)]:
+        for i in range(n_target + n_decoy):
+            decoy = i >= n_target
+            rows.append(
+                {
+                    "spectrum_id": f"{group}{i}",
+                    "run": "r",
+                    "is_decoy": decoy,
+                    "peptidoform": f"PEPTIDEK{i}",
+                    "peptide": f"PEPTIDEK{i}",
+                    "score": rng.normal(0 if decoy else 5, 1),
+                    "group": group,
+                }
+            )
+    features = pd.DataFrame(rows)
+    features.loc[features.group.eq("modification") & features.is_decoy, "score"] = [20, 0, 0, 0, 0]
+
+    with caplog.at_level("WARNING"):
+        result = _ristretto_utils.evaluate_in_groups(
+            features.drop(columns="group"),
+            features["group"].to_numpy(),
+            run_col="run",
+            peptide_col=None,
+            protein_col=None,
+            decoy_pattern=None,
+            fdr_threshold=0.01,
+        )
+
+    # a decoy on top of 30 targets: the lowest q-value is (1 + 1) / 30
+    assert result.psms.loc[result.psms.fdr_group == "modification", "qvalue"].min() > 0.01
+    assert "FDR group 'modification'" in caplog.text
+    assert "FDR group 'unmodified'" not in caplog.text
+
+
 def test_rank_in_spectrum_follows_site_rank_then_score_then_input_order():
     scored = pd.DataFrame(
         {"run": "r", "spectrum_id": ["1", "1", "1", "2", "2", "3", "3"],

@@ -31,7 +31,7 @@ from ms2rescore._ristretto_utils import (
     output_max_rank,
 )
 from ms2rescore.exceptions import RescoringError
-from ms2rescore.localisation import localise
+from ms2rescore.localisation import _sequence_and_modifications, localise
 from ms2rescore.parse_psms import infer_score_direction
 
 logger = logging.getLogger(__name__)
@@ -108,7 +108,12 @@ def rescore(
             all_scores = scored["score"].to_numpy(dtype=float)
             top = rank == 1
             groups = np.array([fdr_group(psm) for psm in psm_list], dtype=object)
-            final_result = evaluate_in_groups(scored[top], groups[top], **evaluate_kwargs)
+            final_result = evaluate_in_groups(
+                scored[top],
+                groups[top],
+                fdr_threshold=config.get("report_fdr"),
+                **evaluate_kwargs,
+            )
         else:
             final_result = _trim_and_evaluate(scored, output_max_rank(config), **evaluate_kwargs)
         # _trim_and_evaluate() calls ristretto.evaluate(), which always returns empty
@@ -390,9 +395,10 @@ def rank_sites(
     df = _build_features_dataframe(all_psms, feature_names, False)
     df["decoy_site"] = np.r_[np.zeros(n_scored, bool), np.ones(len(decoy_sites), bool)]
     df["is_target"] = ~df["is_decoy"].fillna(False).astype(bool)
-    df["modset"] = (
-        df["peptidoform"].str.findall(r"\[([^\]]+)\]").apply(lambda m: "+".join(sorted(m)))
-    )
+    df["modset"] = [
+        "+".join(sorted(n for _, n in _sequence_and_modifications(pf)[1].elements()))
+        for pf in df["peptidoform"]
+    ]
     # One group per spectrum; target and decoy peptides never compete with each other.
     df["group"] = pd.factorize(
         df["run"].astype(str)

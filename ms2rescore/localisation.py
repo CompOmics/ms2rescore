@@ -11,11 +11,15 @@ For a modified candidate:
 - **localisation PEP**: target-decoy competition on the margin of the site set over the best
   candidate outside it, against the margin of the best decoy site; isotonic fit;
 - **modification PEP**: target-decoy competition on the hyperscore gain of the top candidate over
-  the original PSM, with the same gain in decoy-peptide spectra as null;
+  the original PSM it was derived from (see :py:func:`_parent`), with the same gain in
+  decoy-peptide spectra as null;
 - **confidence** = (1 - modification PEP) x (1 - localisation PEP), and a q-value from it.
 
 Decoy sites with the same fragment masses as a real candidate do not enter the competition.
 """
+
+import logging
+from collections import Counter
 
 import numpy as np
 import pandas as pd
@@ -23,6 +27,8 @@ from psm_utils import Peptidoform
 from pyteomics.mass import std_aa_mass
 from scipy.special import logsumexp
 from sklearn.isotonic import IsotonicRegression
+
+logger = logging.getLogger(__name__)
 
 PROTON = 1.007276466812
 WATER = 18.010564684
@@ -80,6 +86,68 @@ def _pep(target, null, pi0=1.0):
     return lambda v: np.clip(iso.predict(np.asarray(v, float)) / (1 - iso.predict(np.asarray(v, float))) * ratio, 0, 1)
 
 
+def _sequence_and_modifications(peptidoform: str) -> tuple[str, Counter]:
+    """
+    Bare sequence and modifications of a ProForma string (without charge).
+
+    Modifications are ``(position, name)``: the index of the modified residue, ``"N-term"`` or
+    ``"C-term"``. Names may contain brackets, as in ``Cation:Ca[II]``.
+    """
+    sequence, mods, name, depth, c_term = [], Counter(), [], 0, False
+    for char in peptidoform:
+        if char == "[":
+            if depth:
+                name.append(char)
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth:
+                name.append(char)
+            else:
+                position = "C-term" if c_term else len(sequence) - 1 if sequence else "N-term"
+                mods[(position, "".join(name))] += 1
+                name = []
+        elif depth:
+            name.append(char)
+        elif char == "-":
+            c_term = bool(sequence)
+        else:
+            sequence.append(char)
+    return "".join(sequence), mods
+
+
+def _parent(peptidoform: str, originals: pd.DataFrame):
+    """
+    Original PSM a candidate was derived from.
+
+    The original whose sequence occurs in the candidate's sequence (the same sequence, or a part of
+    an extended one) with each of its modifications on the same residue of the candidate. If more
+    than one fits: the longest sequence, then the most modifications, then the first in
+    ``originals``. ``None`` if none fits.
+    """
+    sequence, mods = _sequence_and_modifications(peptidoform)
+    fits = []
+    for i, (idx, pf) in enumerate(originals["peptidoform"].items()):
+        seq, omods = _sequence_and_modifications(pf)
+        for start in (
+            k for k in range(len(sequence) - len(seq) + 1) if sequence.startswith(seq, k)
+        ):
+            terminal = {
+                "N-term": "N-term" if start == 0 else None,
+                "C-term": "C-term" if start + len(seq) == len(sequence) else None,
+            }
+            shifted = Counter(
+                {
+                    (terminal.get(p, p if isinstance(p, str) else p + start), n): c
+                    for (p, n), c in omods.items()
+                }
+            )
+            if not shifted - mods:
+                fits.append((len(seq), sum(omods.values()), -i, idx))
+                break
+    return originals.loc[max(fits)[3]] if fits else None
+
+
 def localise(df: pd.DataFrame, peaks: dict, tol: float = 0.02, ppm: bool = False) -> pd.DataFrame:
     """
     Localisation outcome per group.
@@ -105,7 +173,7 @@ def localise(df: pd.DataFrame, peaks: dict, tol: float = 0.02, ppm: bool = False
 
     """
     masses = {pf: _residue_masses(pf) for pf in df["peptidoform"].unique()}
-    rows = []
+    rows, no_parent = [], 0
     order = ["chosen", "score"] if "chosen" in df else ["score"]
     for gid, g in df.sort_values(order, ascending=False).groupby("group", sort=False):
         real, top = g[~g["decoy_site"]], None
@@ -143,11 +211,17 @@ def localise(df: pd.DataFrame, peaks: dict, tol: float = 0.02, ppm: bool = False
             pf for pf in real.loc[real["modset"] != top["modset"], "peptidoform"]
             if _same_fragments(masses[pf], masses[top["peptidoform"]], tol, ppm)
         ]
-        original = g.loc[g["original"], "hyperscore"]
-        gain = top["hyperscore"] - original.iloc[0] if len(original) else np.nan
+        parent = _parent(top["peptidoform"], g[g["original"]])
+        gain = top["hyperscore"] - parent["hyperscore"] if parent is not None else np.nan
+        no_parent += parent is None
         decoy_wins = len(decoys) > 0 and decoys["score"].iloc[0] > top["score"]
         rows.append((gid, g["is_decoy"].iloc[0], "decoy" if decoy_wins else "", list(same["peptidoform"][site]),
                      alternatives, margin, decoy_margin, len(decoys) == 0 and len(same) == 1, gain))
+    if no_parent:
+        logger.warning(
+            f"The original PSM of the top candidate was not found in {no_parent} spectra; their "
+            "modification_pep is 1."
+        )
     r = pd.DataFrame(rows, columns=["group", "is_decoy", "status", "site_set", "alternatives", "margin",
                                     "decoy_margin", "single", "gain"]).set_index("group")
 

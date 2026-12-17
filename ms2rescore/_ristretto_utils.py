@@ -216,6 +216,7 @@ def evaluate_in_groups(
     peptide_col: str | None,
     protein_col: str | None,
     decoy_pattern: str | None,
+    fdr_threshold: float | None = None,
 ) -> RescoreResult:
     """
     Target-decoy competition within each FDR group, one PSM per spectrum.
@@ -223,7 +224,8 @@ def evaluate_in_groups(
     PSM q-values and PEPs and the peptidoform rollup are computed within each group of
     ``groups`` (one value per row of ``features_df``); the peptide and protein rollups over all
     PSMs together. ``psms`` and ``peptidoforms`` get column ``fdr_group``. If a group lacks
-    targets or decoys, all PSMs are evaluated as one group.
+    targets or decoys, all PSMs are evaluated as one group. With ``fdr_threshold``, a warning is
+    logged for each group in which no target PSM reaches it.
 
     """
     groups = pd.Series(np.asarray(groups, dtype=object), index=features_df.index)
@@ -243,6 +245,14 @@ def evaluate_in_groups(
             sub, run_col=run_col, decoy_pattern=decoy_pattern, multi_rank_rescoring=False
         )
         result, _ = _fix_constant_pep_result(result, None, None, decoy_pattern)
+        lowest = result.psms.loc[~result.psms["is_decoy"].astype(bool), "qvalue"].min()
+        if fdr_threshold is not None and lowest > fdr_threshold:
+            logger.warning(
+                f"FDR group '{name}': the lowest q-value is {lowest:.2%}, "
+                f"above {fdr_threshold:.2%}; "
+                "no PSM of this group passes. q-values are (decoys + 1) / targets within the "
+                "group, so a group needs about 100 x (decoys + 1) target PSMs to reach 1%."
+            )
         q.append(result.psms["qvalue"])
         pep.append(result.psms["pep"])
         peptidoforms.append(result.peptidoforms.assign(fdr_group=name))
