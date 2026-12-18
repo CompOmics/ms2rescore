@@ -148,6 +148,93 @@ def _parent(peptidoform: str, originals: pd.DataFrame):
     return originals.loc[max(fits)[3]] if fits else None
 
 
+SITE_ION_FEATURES = ["sdi_matched", "sdi_matched_frac", "sdi_intensity_frac", "sdi_mass_err"]
+
+
+def _near(a: np.ndarray, b_sorted: np.ndarray, tol: float, ppm: bool = False) -> np.ndarray:
+    """Per ion of ``a``: whether an ion of ``b_sorted`` (sorted) lies within tol."""
+    if not len(b_sorted):
+        return np.zeros(len(a), bool)
+    i = np.clip(np.searchsorted(b_sorted, a), 1, max(len(b_sorted) - 1, 1))
+    lo = b_sorted[np.minimum(i - 1, len(b_sorted) - 1)]
+    hi = b_sorted[np.minimum(i, len(b_sorted) - 1)]
+    return np.minimum(np.abs(a - lo), np.abs(a - hi)) <= _tol(a, tol, ppm)
+
+
+def site_determining_ion_features(
+    df: pd.DataFrame, peaks: dict, tol: float = 0.02, ppm: bool = False
+) -> pd.DataFrame:
+    """
+    Features of the site-determining ions of each candidate, within its site group.
+
+    The site-determining ions of a candidate are its b/y ions (charges 1 to max(1, z - 1), z of
+    the first candidate of the group) that are not within tol of an ion of every other candidate
+    of the group. The features are the number of them matched to a peak (``sdi_matched``), that
+    number over the number of site-determining ions (``sdi_matched_frac``), the summed intensity
+    of the matched peaks over the total intensity (``sdi_intensity_frac``) and the mean absolute
+    m/z error of the matched ions (``sdi_mass_err``, tol when none is matched). Candidates alone in
+    their group or without peaks get 0, and tol for ``sdi_mass_err``.
+
+    Parameters
+    ----------
+    df
+        One row per candidate with columns ``site_group``, ``run``, ``spectrum_id``,
+        ``peptidoform`` and ``charge``.
+    peaks
+        ``(run, spectrum_id) -> (mz, intensity)``.
+    tol
+        Fragment tolerance, in Da or, with ``ppm``, in ppm.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The four features, with the index of ``df``.
+
+    """
+    out = np.zeros((len(df), len(SITE_ION_FEATURES)))
+    out[:, -1] = tol
+    masses = {}
+    peptidoforms = df["peptidoform"].astype(str).to_numpy()
+    runs, spectra = df["run"].astype(str).to_numpy(), df["spectrum_id"].astype(str).to_numpy()
+    charges = df["charge"].to_numpy()
+    for pos in df.groupby("site_group", sort=False).indices.values():
+        if len(pos) < 2:
+            continue
+        spectrum = peaks.get((runs[pos[0]], spectra[pos[0]]))
+        if spectrum is None:
+            continue
+        mz, intensity = np.asarray(spectrum[0], float), np.asarray(spectrum[1], float)
+        o = np.argsort(mz)
+        mz, intensity = mz[o], intensity[o]
+        total = intensity.sum() or 1.0
+        ions = []
+        for pf in peptidoforms[pos]:
+            if pf not in masses:
+                masses[pf] = _residue_masses(pf)
+            ions.append(_fragments(masses[pf], int(charges[pos[0]] or 2)))
+        sorted_ions = [np.sort(x) for x in ions]
+        for k, p in enumerate(pos):
+            common = np.ones(len(ions[k]), bool)
+            for j in range(len(pos)):
+                if j != k:
+                    common &= _near(ions[k], sorted_ions[j], tol, ppm)
+            sd = ions[k][~common]
+            if not len(sd) or not len(mz):
+                continue
+            i = np.clip(np.searchsorted(mz, sd), 1, max(len(mz) - 1, 1))
+            lo, hi = np.minimum(i - 1, len(mz) - 1), np.minimum(i, len(mz) - 1)
+            nearest = np.where(np.abs(mz[lo] - sd) <= np.abs(mz[hi] - sd), lo, hi)
+            err = np.abs(mz[nearest] - sd)
+            hit = err <= _tol(sd, tol, ppm)
+            out[p] = (
+                hit.sum(),
+                hit.sum() / len(sd),
+                intensity[np.unique(nearest[hit])].sum() / total,
+                err[hit].mean() if hit.any() else tol,
+            )
+    return pd.DataFrame(out, index=df.index, columns=SITE_ION_FEATURES)
+
+
 def localise(df: pd.DataFrame, peaks: dict, tol: float = 0.02, ppm: bool = False) -> pd.DataFrame:
     """
     Localisation outcome per group.

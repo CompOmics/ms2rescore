@@ -11,6 +11,7 @@ from psm_utils import PSM, PSMList
 from ristretto import RescoreResult
 
 from ms2rescore import _ristretto_utils, _utils, rescoring
+from ms2rescore.localisation import _fragments, _residue_masses
 
 BASE_CONFIG = {
     "id_decoy_pattern": None,
@@ -473,10 +474,17 @@ def test_write_rescoring_tables_no_peptides_file_when_no_peptide_col(tmp_path):
 def test_rank_sites_prefers_evidence_and_drops_decoy_sites():
     """Synthetic site families: the ranker must promote the candidate with site evidence."""
     rng = np.random.default_rng(0)
-    scored, decoys = [], []
+    scored, decoys, peaks = [], [], {}
+    ions = _fragments(_residue_masses("PEPS[Phospho]TIDEK"), 2)
     for i in range(40):
-        # candidates: true site (strong evidence, mediocre SVM score), wrong site (no evidence,
-        # best SVM score), two decoy sites (no evidence)
+        # the spectrum holds nearly all fragment ions of the true site, plus noise peaks
+        kept = ions[rng.random(len(ions)) < 0.9]
+        peaks[("r", f"s{i}")] = (
+            np.r_[kept, rng.uniform(150, 1200, 30)],
+            np.r_[np.full(len(kept), 10.0), np.ones(30)],
+        )
+        # candidates: true site (fragment evidence, mediocre SVM score), wrong site (best SVM
+        # score), two decoy sites
         for kind, pf, svm, evidence in [
             ("true", f"PEPS[Phospho]TIDEK{i}/2", 2.0, 1.0),
             ("wrong", f"PEPST[Phospho]IDEK{i}/2", 3.0, 0.0),
@@ -502,15 +510,18 @@ def test_rank_sites_prefers_evidence_and_drops_decoy_sites():
     lone = PSM(peptidoform="LONEPEPTIDEK/2", spectrum_id="lone", run="r", score=1.0, qvalue=0.001, pep=0.01)
     lone.rescoring_features = {"evidence": 0.0, "noise": 0.0, "spectrum_level": 0.0}
     scored.insert(0, lone)  # a spectrum without competitors comes first in the output
-    psm_list = rescoring.rank_sites(PSMList(psm_list=scored), PSMList(psm_list=decoys), config={})
+    psm_list = rescoring.rank_sites(
+        PSMList(psm_list=scored), PSMList(psm_list=decoys), config={}, peaks=peaks
+    )
 
     assert psm_list[0].metadata["localisation_status"] == "unranked"
     assert len(psm_list) == 81 and not any("P[Phospho]" in str(p.peptidoform) for p in psm_list)
-    best = {
-        p.spectrum_id: p
-        for p in psm_list
-        if p.metadata["site_rank"] == "1" and p.spectrum_id != "lone"
-    }
+    # the best-ranked returned candidate of each spectrum (a decoy site can rank above it)
+    best = {}
+    for p in sorted(psm_list, key=lambda p: -int(p.metadata["site_rank"])):
+        if p.spectrum_id != "lone":
+            best[p.spectrum_id] = p
+    assert len(best) == 40
     assert sum("PEPS[Phospho]T" in str(p.peptidoform) for p in best.values()) >= 36
     # every candidate keeps its own rescoring score
     assert all(p.score == (2.0 if "PEPS[Phospho]T" in str(p.peptidoform) else 3.0)

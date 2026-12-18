@@ -46,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   masses as the chosen set, the set that is chosen with confidence (hyperscore gain over its parent
   peptide, target-decoy PEP below 0.05) in the most spectra of the run comes first. Needs the
   `hyperscore` feature.
+- `rank_sites`: the site ranker uses eight features (`SITE_RANKER_FEATURES`): four of the
+  site-determining ions, computed from the spectrum peaks (`sdi_matched`, `sdi_matched_frac`,
+  `sdi_intensity_frac`, `sdi_mass_err`; see `ms2rescore.localisation.site_determining_ion_features`),
+  and `std_abs_diff_norm`, `dotprod_iony`, `dotprod_norm` and `longest_y_ion_sequence` when present
+  (was all rescoring features except the precursor-mass features and the search engine score).
 - Mumble runs: a warning for each FDR group whose accepted target PSMs times `report_fdr` is below
   10 (`MIN_EXPECTED_FALSE_POSITIVES`), with the numbers of target and decoy PSMs at the threshold;
   both warnings for small groups advise a looser threshold or more spectrum files.

@@ -220,8 +220,12 @@ How it works
       ``hyperscore`` feature.
    b. *Site.* Within each modification set, the candidates are ranked with the decoy sites as
       known negatives. The site ranker learns from the differences between candidates of the
-      same set, so spectrum-level features (retention time of the spectrum, charge) do not
-      count. Precursor mass features and the search engine score are not used.
+      same set in eight features: four computed from the site-determining ions (the fragment
+      ions in which the candidates of the set differ): how many are matched to a peak, the
+      matched fraction, the matched intensity share and the mean m/z error of the matched ions;
+      and the MS²PIP features ``std_abs_diff_norm``, ``dotprod_iony`` and ``dotprod_norm`` and the
+      ms2 feature ``longest_y_ion_sequence``. Features that are not present (for example without
+      MS²PIP) are left out, with a warning.
 
    Every candidate keeps its own rescoring score.
 8. **Localisation statistics.** See below.

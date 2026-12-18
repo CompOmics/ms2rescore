@@ -38,6 +38,7 @@ from ms2rescore.localisation import (
     _same_fragments,
     _sequence_and_modifications,
     localise,
+    site_determining_ion_features,
 )
 from ms2rescore.parse_psms import infer_score_direction
 
@@ -309,14 +310,19 @@ def _fix_constant_pep(
     return psm_list, fixed_result
 
 
-# features not provided to the ranker, so they are not used for ranking
-RANKER_EXCLUDED_FEATURES = {
-    "abs_ms1_error_ppm",
-    "mass_error",
-    "theoretical_mass",
-    "experimental_mass",
-    "search_engine_score",
-}
+# features of the site ranker: site-determining ions (computed in rank_sites) and, when present,
+# MS²PIP and ms2 rescoring features 
+# TODO: investigate if more features should be added to the site ranker
+SITE_RANKER_FEATURES = [
+    "sdi_matched",
+    "sdi_matched_frac",
+    "sdi_intensity_frac",
+    "sdi_mass_err",
+    "std_abs_diff_norm",
+    "dotprod_iony",
+    "longest_y_ion_sequence",
+    "dotprod_norm",
+]
 
 
 LOCALISATION_KEYS = [
@@ -426,9 +432,10 @@ def rank_sites(
        (:py:func:`_prefer_common_isobars`);
     2. site: within each modification set, the candidates are ranked with the mumble decoy sites
        (the same modification on a residue it cannot occupy) as known negatives
-       (:py:func:`ristretto.rank_within_groups`). The model learns from within-set feature
-       differences; precursor-mass features and the search engine score are excluded (see
-       ``RANKER_EXCLUDED_FEATURES``).
+       (:py:func:`ristretto.rank_within_groups`). The model learns from within-set differences
+       of ``SITE_RANKER_FEATURES``: the site-determining-ion features of
+       :py:func:`ms2rescore.localisation.site_determining_ion_features` and the MS²PIP and ms2
+       features among them that are present.
 
     Candidates are ordered by explanation, then site score, then rescoring score. Every candidate
     keeps its own rescoring score. Decoy sites are not returned. Target and decoy peptides never share a group;
@@ -491,9 +498,9 @@ def rank_sites(
         logger.warning("No spectra with multiple candidates found; skipping site ranking.")
         return psm_list
 
-    feature_cols = sorted(feature_names - RANKER_EXCLUDED_FEATURES)
     d = df[in_group].copy()
     d["original"] = [_is_original_psm(all_psms[i]) for i in d.index]
+    d["charge"] = [all_psms[i].peptidoform.precursor_charge or 2 for i in d.index]
     d["explanation"] = np.where(d["original"], "original", d["modset"])
 
     # Step 1: explanations (original hit or modification set) by the rescoring score of their best
@@ -516,6 +523,13 @@ def rank_sites(
     if mod.empty:
         logger.warning("No mumble candidates found; skipping site ranking.")
         return psm_list
+    mod = mod.join(site_determining_ion_features(mod, peaks or {}, tol, ppm))
+    feature_cols = [f for f in SITE_RANKER_FEATURES if f in mod.columns]
+    missing = [f for f in SITE_RANKER_FEATURES if f not in mod.columns]
+    if missing:
+        logger.warning(
+            f"Site ranker features not present, ranking without them: {', '.join(missing)}."
+        )
     result = ristretto.rank_within_groups(
         mod,
         group_col="site_group",
@@ -556,7 +570,7 @@ def rank_sites(
         score=d["site_score"],
         chosen=[chosen[g] == e for g, e in zip(d["group"], d["explanation"])],
         is_decoy=d["is_decoy"].fillna(False).astype(bool),
-        charge=[all_psms[i].peptidoform.precursor_charge or 2 for i in d.index],
+        charge=d["charge"],
         hyperscore=d.get("hyperscore", np.nan),
     )
     loc = localise(cand, peaks or {}, tol, ppm)
