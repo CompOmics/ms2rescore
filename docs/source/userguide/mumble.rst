@@ -253,8 +253,9 @@ The report, the log and the FlashLFQ output count spectra in this way.
 
 q-values are computed as (decoys + 1) / targets within each group. A group needs about
 100 x (decoys + 1) target PSMs to reach 1%, so with few spectrum files the modification group can
-have no PSM at or below 1%; the log then warns for that group. Use more spectrum files or a looser
-threshold for that group.
+have no PSM at or below 1%. The log warns for such a group, and also for a group whose accepted
+PSMs times the threshold is below 10: its count can change strongly between runs. Use more spectrum
+files or a looser threshold for that group.
 
 The report has a *Mumble* tab for the spectra identified at ``report_fdr``: how many are
 reported with a Mumble candidate or have a mass shift that no candidate explains; the reported

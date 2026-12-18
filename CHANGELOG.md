@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the site ranker (decoy sites as negatives) (was one ranking over all candidates). Every
   candidate keeps its own rescoring score, q-value and PEP (was the best score of the spectrum,
   moved to the ranker's choice).
+- Mumble runs: a warning for each FDR group whose accepted target PSMs times `report_fdr` is below
+  10 (`MIN_EXPECTED_FALSE_POSITIVES`), with the numbers of target and decoy PSMs at the threshold;
+  both warnings for small groups advise a looser threshold or more spectrum files.
 
 ### Removed
 

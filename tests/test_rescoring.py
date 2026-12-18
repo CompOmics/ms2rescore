@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import psm_utils.io
+import pytest
 import ristretto
 from psm_utils import PSM, PSMList
 from ristretto import RescoreResult
@@ -656,10 +657,21 @@ def test_mumble_run_reports_rank1_with_qvalues_per_group_and_lower_ranks_without
     assert qvalues[1] == qvalues[4]
 
 
-def test_fdr_group_that_cannot_reach_the_threshold_is_reported(caplog):
+@pytest.mark.parametrize(
+    "n_modified, top_decoy_score, expected",
+    [
+        # a decoy above all 30 targets: the lowest q-value is (1 + 1) / 30
+        (30, 20, "no PSM of this group passes"),
+        # all 300 pass at (0 + 1) / 300, but 300 x 1% is below MIN_EXPECTED_FALSE_POSITIVES
+        (300, 0, "300 target and 0 decoy PSMs at 1.00%"),
+    ],
+)
+def test_fdr_group_too_small_for_the_threshold_is_reported(
+    caplog, n_modified, top_decoy_score, expected
+):
     rng = np.random.default_rng(0)
     rows = []
-    for group, n_target, n_decoy in [("unmodified", 400, 40), ("modification", 30, 5)]:
+    for group, n_target, n_decoy in [("unmodified", 3000, 40), ("modification", n_modified, 5)]:
         for i in range(n_target + n_decoy):
             decoy = i >= n_target
             rows.append(
@@ -674,7 +686,13 @@ def test_fdr_group_that_cannot_reach_the_threshold_is_reported(caplog):
                 }
             )
     features = pd.DataFrame(rows)
-    features.loc[features.group.eq("modification") & features.is_decoy, "score"] = [20, 0, 0, 0, 0]
+    features.loc[features.group.eq("modification") & features.is_decoy, "score"] = [
+        top_decoy_score,
+        0,
+        0,
+        0,
+        0,
+    ]
 
     with caplog.at_level("WARNING"):
         result = _ristretto_utils.evaluate_in_groups(
@@ -687,9 +705,8 @@ def test_fdr_group_that_cannot_reach_the_threshold_is_reported(caplog):
             fdr_threshold=0.01,
         )
 
-    # a decoy on top of 30 targets: the lowest q-value is (1 + 1) / 30
-    assert result.psms.loc[result.psms.fdr_group == "modification", "qvalue"].min() > 0.01
-    assert "FDR group 'modification'" in caplog.text
+    assert result.psms.fdr_group.eq("modification").any()
+    assert "FDR group 'modification': " in caplog.text and expected in caplog.text
     assert "FDR group 'unmodified'" not in caplog.text
 
 

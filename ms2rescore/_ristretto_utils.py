@@ -194,6 +194,8 @@ def output_max_rank(config: dict) -> int:
 
 
 FDR_GROUPS = ("unmodified", "modification")
+# Fewer expected false positives than this at the FDR threshold make a group's count unstable.
+MIN_EXPECTED_FALSE_POSITIVES = 10
 
 
 def fdr_group(psm) -> str:
@@ -225,7 +227,8 @@ def evaluate_in_groups(
     ``groups`` (one value per row of ``features_df``); the peptide and protein rollups over all
     PSMs together. ``psms`` and ``peptidoforms`` get column ``fdr_group``. If a group lacks
     targets or decoys, all PSMs are evaluated as one group. With ``fdr_threshold``, a warning is
-    logged for each group in which no target PSM reaches it.
+    logged for each group in which no target PSM reaches it, and for each group whose accepted
+    target PSMs times ``fdr_threshold`` is below ``MIN_EXPECTED_FALSE_POSITIVES``.
 
     """
     groups = pd.Series(np.asarray(groups, dtype=object), index=features_df.index)
@@ -245,14 +248,25 @@ def evaluate_in_groups(
             sub, run_col=run_col, decoy_pattern=decoy_pattern, multi_rank_rescoring=False
         )
         result, _ = _fix_constant_pep_result(result, None, None, decoy_pattern)
-        lowest = result.psms.loc[~result.psms["is_decoy"].astype(bool), "qvalue"].min()
+        target = ~result.psms["is_decoy"].astype(bool)
+        lowest = result.psms.loc[target, "qvalue"].min()
         if fdr_threshold is not None and lowest > fdr_threshold:
             logger.warning(
                 f"FDR group '{name}': the lowest q-value is {lowest:.2%}, "
                 f"above {fdr_threshold:.2%}; "
                 "no PSM of this group passes. q-values are (decoys + 1) / targets within the "
-                "group, so a group needs about 100 x (decoys + 1) target PSMs to reach 1%."
+                "group, so a group needs about 100 x (decoys + 1) target PSMs to reach 1%. "
+                "Use a looser threshold for this group, or more spectrum files."
             )
+        elif fdr_threshold is not None:
+            passed = result.psms["qvalue"] <= fdr_threshold
+            n_target, n_decoy = int((passed & target).sum()), int((passed & ~target).sum())
+            if n_target * fdr_threshold < MIN_EXPECTED_FALSE_POSITIVES:
+                logger.warning(
+                    f"FDR group '{name}': {n_target} target and {n_decoy} decoy PSMs at "
+                    f"{fdr_threshold:.2%}. With this few PSMs the number that passes can change "
+                    "strongly between runs. Use more spectrum files or a looser threshold for this group."
+                )
         q.append(result.psms["qvalue"])
         pep.append(result.psms["pep"])
         peptidoforms.append(result.peptidoforms.assign(fdr_group=name))
