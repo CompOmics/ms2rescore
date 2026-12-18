@@ -298,7 +298,7 @@ Column                              Meaning
                                     better than the original PSM it was added to.
 ``meta:localisation_confidence``    (1 - ``modification_pep``) x (1 - ``localisation_pep``).
 ``meta:localisation_qvalue``        Expected fraction of wrong calls among the target spectra
-                                    with at least this confidence.
+                                    with at least this confidence. Conservative (see below).
 ==================================  ============================================================
 
 Status values:
@@ -333,13 +333,16 @@ How the numbers are computed:
   true modification. If that original PSM is not among the PSMs of the spectrum,
   ``modification_pep`` is 1 and the log reports how many spectra this applies to.
 - **localisation_qvalue.** Running mean of (1 - ``localisation_confidence``) over the target
-  spectra sorted by confidence.
+  spectra sorted by confidence. It is conservative: the reported error is usually higher than
+  the true localisation error, so a threshold on it also removes correct calls.
 
 Filtering:
 
-- Keep the spectra with status ``confident`` or ``ambiguous`` and a ``localisation_qvalue``
-  below the chosen threshold, for example 0.01 or 0.05. The q-value controls the localisation
-  error; the PSM ``qvalue`` controls the peptide identification.
+- The main localisation result is the status and the site set. Keep the spectra with status
+  ``confident`` (one site) or ``ambiguous`` (the sites in ``localisation_set``) that pass the
+  PSM ``qvalue`` threshold. The PSM ``qvalue`` controls the identification.
+- For a stricter selection, also filter on ``localisation_qvalue``, for example below 0.01 or
+  0.05. As this q-value is conservative, this removes correct calls as well.
 - Report an ambiguous spectrum as one identification with several possible sites, not as
   several identifications.
 - ``localisation_alternatives`` lists modifications that the fragments cannot separate from the
