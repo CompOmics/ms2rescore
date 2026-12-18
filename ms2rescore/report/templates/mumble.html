@@ -1,0 +1,22 @@
+<h3>Explanations of the identified spectra</h3>
+<p>{{ tab.context.description }}</p>
+<div class="mt-2 mb-4">
+  <div class="row gy-4">
+    {% for card in tab.context.cards %}
+    <div class="col">
+      <div class="card {{ card.card_color }}">
+        <div class="card-statistic-3 p-4">
+          <h5 class="card-title mb-4">{{ card.item }}</h5>
+          <div class="text-nowrap mb-2"><span class="h2">{{ card.number }} </span><span>{{ card.detail }}</span></div>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+{% for chart in tab.context.charts %}
+<h4>{{ chart.title }}</h4>
+<p>{{ chart.description }}</p>
+<div>{{ chart.chart }}</div>
+{% endfor %}
