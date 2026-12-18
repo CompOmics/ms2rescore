@@ -312,7 +312,6 @@ def _fix_constant_pep(
 
 # features of the site ranker: site-determining ions (computed in rank_sites) and, when present,
 # MS²PIP and ms2 rescoring features 
-# TODO: investigate if more features should be added to the site ranker
 SITE_RANKER_FEATURES = [
     "sdi_matched",
     "sdi_matched_frac",
