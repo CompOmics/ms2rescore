@@ -321,7 +321,7 @@
                     "default": false
                 },
                 "isotope_errors": {
-                    "description": "Precursor isotope errors (number of 13C spacings) to consider when matching a mass shift to a modification, e.g. `[0, 1]` to also find modifications when the first 13C peak was selected as the monoisotopic precursor. The assigned value is stored in PSM metadata `isotope_error` and corrects the `basic` feature generator's precursor mass error.",
+                    "description": "Precursor isotope errors (number of 13C spacings) to consider when matching a mass shift to a modification, e.g. `[0, 1]` to also find modifications when the first 13C peak was selected as the monoisotopic precursor. The assigned value is stored in PSM metadata `isotope_error` and corrects the `basic` feature generator's precursor mass error. Recommended: `[0, 1, 2]`.",
                     "type": "array",
                     "items": { "type": "integer" },
                     "default": [0]
