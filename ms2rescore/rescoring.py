@@ -31,7 +31,14 @@ from ms2rescore._ristretto_utils import (
     output_max_rank,
 )
 from ms2rescore.exceptions import RescoringError
-from ms2rescore.localisation import _sequence_and_modifications, localise
+from ms2rescore.localisation import (
+    _parent,
+    _pep,
+    _residue_masses,
+    _same_fragments,
+    _sequence_and_modifications,
+    localise,
+)
 from ms2rescore.parse_psms import infer_score_direction
 
 logger = logging.getLogger(__name__)
@@ -322,6 +329,76 @@ LOCALISATION_KEYS = [
 ]
 
 
+# modification-gain PEP below which a chosen modification set counts as confident
+ISOBAR_CONFIDENT_PEP = 0.05
+
+
+def _prefer_common_isobars(d: pd.DataFrame, tol: float, ppm: bool) -> pd.Series:
+    """
+    Between modification sets that give the same fragment masses, choose the most common one.
+
+    ``d`` holds the candidates of ``rank_sites`` with ``explanation_score``. The explanation with
+    the highest ``explanation_score`` of each spectrum is its chosen set. A chosen set is
+    confident when its best real candidate gains hyperscore over its parent peptide
+    (:py:func:`ms2rescore.localisation._parent`) with a target-decoy PEP below
+    ``ISOBAR_CONFIDENT_PEP``; decoy-peptide spectra give the null. Spectra without a parent are
+    left as they are. For each other spectrum whose chosen
+    set has an alternative set with a candidate of the same fragment masses (within ``tol``, in
+    ppm with ``ppm``), the set that is chosen with confidence in the most spectra wins; on a tie
+    the chosen set stays. The winning set gets the ``explanation_score`` of the chosen set plus a
+    small margin. Needs the ``hyperscore`` feature; without it nothing changes.
+
+    Returns the changes per spectrum group, as ``"<chosen> -> <new>"``.
+    """
+    if "hyperscore" not in d:
+        logger.debug("No hyperscore feature; isobaric modification sets are not compared.")
+        return pd.Series(dtype=object)
+    real = d[~d["decoy_site"]]
+    rep = real.sort_values("score", ascending=False).drop_duplicates(["group", "explanation"])
+    chosen = rep.sort_values("explanation_score", ascending=False).drop_duplicates("group")
+    chosen = chosen[~chosen["original"]]
+    originals = dict(tuple(real[real["original"]].groupby("group")))
+    gain = []
+    for group, pf, hyperscore in zip(chosen["group"], chosen["peptidoform"], chosen["hyperscore"]):
+        parent = _parent(pf, originals[group]) if group in originals else None
+        gain.append(hyperscore - parent["hyperscore"] if parent is not None else np.nan)
+    chosen = chosen.assign(gain=gain).dropna(subset=["gain"])
+    g_t = chosen.loc[chosen["is_target"], "gain"]
+    g_0 = chosen.loc[~chosen["is_target"], "gain"]
+    if not len(g_t) or not len(g_0):
+        return pd.Series(dtype=object)
+    pi0 = min(1.0, (g_t <= 0).mean() / (g_0 <= 0).mean()) if (g_0 <= 0).any() else 1.0
+    pep = _pep(g_t, g_0, pi0)(chosen["gain"])
+    confident = chosen["is_target"].to_numpy() & (pep < ISOBAR_CONFIDENT_PEP)
+    counts = chosen.loc[confident, "explanation"].value_counts()
+
+    masses = {}
+
+    def mass(pf):
+        if pf not in masses:
+            masses[pf] = _residue_masses(pf)
+        return masses[pf]
+
+    candidates = dict(tuple(real[~real["original"]].groupby("group")))
+    changes = {}
+    for group, explanation, pf, score in zip(
+        chosen["group"], chosen["explanation"], chosen["peptidoform"], chosen["explanation_score"]
+    ):
+        cand = candidates.get(group)
+        alternatives = {
+            e
+            for e, p in zip(cand["explanation"], cand["peptidoform"])
+            if e != explanation and _same_fragments(mass(p), mass(pf), tol, ppm)
+        }
+        best = max([explanation, *sorted(alternatives)], key=lambda e: counts.get(e, 0))
+        if best != explanation:
+            d.loc[(d["group"] == group) & (d["explanation"] == best), "explanation_score"] = (
+                score + 1e-6
+            )
+            changes[group] = f"{explanation} -> {best}"
+    return pd.Series(changes, dtype=object)
+
+
 # metadata that describes the spectrum, left empty on lower ranks
 SPECTRUM_KEYS = ["localisation_status", *LOCALISATION_KEYS] + [
     f"{level}_{value}"
@@ -344,7 +421,9 @@ def rank_sites(
     Rank the candidates of each spectrum after rescoring.
 
     1. explanation: the original search engine hit and each modification set of the spectrum are
-       ordered by the rescoring score of their best candidate;
+       ordered by the rescoring score of their best candidate; between modification sets with the
+       same fragment masses, the set chosen with confidence in the most spectra comes first
+       (:py:func:`_prefer_common_isobars`);
     2. site: within each modification set, the candidates are ranked with the mumble decoy sites
        (the same modification on a residue it cannot occupy) as known negatives
        (:py:func:`ristretto.rank_within_groups`). The model learns from within-set feature
@@ -425,6 +504,12 @@ def rank_sites(
     )
     tol = float(config.get("tolerance_value", 0.02))
     ppm = config.get("tolerance_mode", "Da") == "ppm"
+    changes = _prefer_common_isobars(d, tol, ppm)
+    if len(changes):
+        logger.info(
+            f"Isobaric modification sets: the more common set was taken in {len(changes)} spectra "
+            f"({', '.join(f'{k} {v}' for k, v in changes.value_counts().head(5).items())})."
+        )
 
     # Step 2: which site within each modification set, with the decoy sites as negatives
     mod = d[~d["original"]].assign(site_group=lambda x: x["group"].astype(str) + "|" + x["explanation"])

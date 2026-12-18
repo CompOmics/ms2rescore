@@ -561,6 +561,57 @@ def test_rank_sites_reports_localisation_of_rank1_when_explanations_tie():
         assert mods == sorted(mods, key=mods.index)
 
 
+@pytest.mark.parametrize("with_hyperscore", [True, False])
+def test_rank_sites_prefers_the_common_isobaric_modification(with_hyperscore):
+    """Phospho and Sulfo on the same serine give the same fragments: the common one is ranked first."""
+    rng = np.random.default_rng(2)
+    scored, decoys = [], []
+    for i in range(80):
+        decoy_peptide = i >= 60  # decoy-peptide spectra give the null of the modification gain
+        sulfo_ahead = i % 6 == 0  # in a few spectra the rare Sulfo has the higher rescoring score
+        gain = rng.normal(0, 3) if decoy_peptide else 10.0
+        for pf, svm, hyperscore, kind in [
+            ("PEPSTIDEK/2", 1.0, 20.0, "original"),
+            ("PEPS[Phospho]TIDEK/2", 1.9 if sulfo_ahead else 2.0, 20.0 + gain, "real"),
+            ("PEPS[Sulfo]TIDEK/2", 2.0 if sulfo_ahead else 1.9, 20.0 + gain, "real"),
+            ("P[Phospho]EPSTIDEK/2", None, 15.0, "decoy"),
+            ("P[Sulfo]EPSTIDEK/2", None, 15.0, "decoy"),
+        ]:
+            psm = PSM(
+                peptidoform=pf,
+                spectrum_id=f"s{i}",
+                run="r",
+                is_decoy=decoy_peptide,
+                score=svm,
+                qvalue=0.001 if svm else None,
+                pep=0.01 if svm else None,
+                metadata={
+                    "mumble_decoy_site": str(kind == "decoy"),
+                    "original_psm": str(kind == "original"),
+                },
+            )
+            psm.rescoring_features = {"evidence": rng.normal(), "noise": rng.normal()}
+            if with_hyperscore:
+                psm.rescoring_features["hyperscore"] = hyperscore
+            (decoys if kind == "decoy" else scored).append(psm)
+    psm_list = rescoring.rank_sites(PSMList(psm_list=scored), PSMList(psm_list=decoys), config={})
+
+    # the best-ranked returned candidate of each target spectrum (a decoy site can rank above it)
+    rank1 = {}
+    for p in sorted(psm_list, key=lambda p: -int(p.metadata["site_rank"])):
+        if not p.is_decoy:
+            rank1[p.spectrum_id] = str(p.peptidoform)
+    sulfo = {s for s, pf in rank1.items() if "Sulfo" in pf}
+    ahead = {f"s{i}" for i in range(60) if i % 6 == 0}
+    assert sulfo == (set() if with_hyperscore else ahead)
+    # every candidate keeps its own rescoring score
+    assert all(
+        p.score == (2.0 if ("Sulfo" in str(p.peptidoform)) == (p.spectrum_id in ahead) else 1.9)
+        for p in psm_list
+        if "[" in str(p.peptidoform) and not p.is_decoy
+    )
+
+
 MUMBLE_CONFIG = {**BASE_CONFIG, "psm_generator": {"mumble": {}}}
 
 

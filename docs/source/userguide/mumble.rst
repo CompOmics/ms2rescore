@@ -214,7 +214,10 @@ How it works
 7. **Rank** (``rank_sites``). Per spectrum, in two steps, on all candidates:
 
    a. *Explanation.* The original PSM and each modification set are ordered by the rescoring
-      score of their best candidate.
+      score of their best candidate. When another modification set has a candidate with the same
+      fragment masses as the chosen set, the set that is chosen with confidence (hyperscore gain
+      over its parent peptide) in the most spectra of the run comes first. This needs the
+      ``hyperscore`` feature.
    b. *Site.* Within each modification set, the candidates are ranked with the decoy sites as
       known negatives. The site ranker learns from the differences between candidates of the
       same set, so spectrum-level features (retention time of the spectrum, charge) do not
